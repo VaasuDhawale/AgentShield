@@ -6,10 +6,12 @@ FROM python AS dependencies
 
 WORKDIR /build
 COPY requirements-runtime.txt .
-RUN python3.12 -m venv /opt/agentshield \
-    && /opt/agentshield/bin/python -m pip install --disable-pip-version-check --no-cache-dir \
+RUN python3.12 -m venv /build/installer \
+    && python3.12 -m venv --without-pip /opt/agentshield \
+    && /build/installer/bin/python -m pip --python /opt/agentshield/bin/python \
+        install --disable-pip-version-check --no-cache-dir \
         --only-binary=:all: --require-hashes -r requirements-runtime.txt \
-    && /opt/agentshield/bin/python -m pip check
+    && /build/installer/bin/python -m pip --python /opt/agentshield/bin/python check
 
 FROM python AS base
 
@@ -23,7 +25,7 @@ ENV PATH=/opt/agentshield/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     ENVIRONMENT=production
 USER 10001:10001
-RUN --network=none python -c "import ssl, asyncpg, pydantic_core, spacy"
+RUN --network=none python -c "import importlib.util, ssl, asyncpg, pydantic_core, spacy; assert importlib.util.find_spec('pip') is None"
 STOPSIGNAL SIGTERM
 
 FROM base AS worker
