@@ -1,0 +1,222 @@
+name: agentshield
+
+x-runtime: &runtime
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  cpus: 2.0
+  mem_limit: 1g
+  pids_limit: 128
+  stop_grace_period: 55s
+  restart: unless-stopped
+
+x-application: &application
+  <<: *runtime
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=64m"]
+
+x-core-profiles: &core-profiles [development, local-ai, observability]
+x-runtime-environment: &runtime-environment
+  ENVIRONMENT: development
+  EXECUTION_ISOLATED: "true"
+  POSTGRES_SERVER: postgres
+  POSTGRES_DB: ${POSTGRES_DB:-agentshield}
+  POSTGRES_USER: agentshield_app
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/bootstrap_dev.py}
+  POSTGRES_POOL_SIZE: 5
+  POSTGRES_MAX_OVERFLOW: 3
+  REDIS_HOST: redis
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?Run scripts/bootstrap_dev.py}
+  SECRET_KEY: ${SECRET_KEY:?Run scripts/bootstrap_dev.py}
+  KEYCLOAK_SERVER_URL: http://keycloak:8080
+  KEYCLOAK_PUBLIC_URL: ${KEYCLOAK_PUBLIC_URL:-http://localhost:8080}
+  KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?Run scripts/bootstrap_dev.py}
+  LLM_ALLOWED_ORIGINS: ${LLM_ALLOWED_ORIGINS:-["http://127.0.0.1:11434"]}
+  MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-[]}
+
+services:
+  postgres:
+    <<: *runtime
+    profiles: *core-profiles
+    user: postgres
+    image: postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agentshield}
+      POSTGRES_USER: agentshield_bootstrap
+      POSTGRES_PASSWORD: ${POSTGRES_BOOTSTRAP_PASSWORD:?Run scripts/bootstrap_dev.py}
+      AGENTSHIELD_APP_DB_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/bootstrap_dev.py}
+      AGENTSHIELD_MIGRATOR_DB_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Run scripts/bootstrap_dev.py}
+      AGENTSHIELD_BACKUP_DB_PASSWORD: ${POSTGRES_BACKUP_PASSWORD:-}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/docker/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1 -U agentshield_app -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    networks: [agentshield-backend-net]
+
+  redis:
+    <<: *application
+    profiles: *core-profiles
+    user: redis
+    image: redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    mem_limit: 256m
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        case "$$REDISCLI_AUTH" in
+          ""|*[!A-Za-z0-9_-]*) exit 1 ;;
+        esac
+        umask 077
+        printf 'requirepass %s\nmaxmemory 128mb\nmaxmemory-policy noeviction\nsave ""\nappendonly no\n' \
+          "$$REDISCLI_AUTH" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Run scripts/bootstrap_dev.py}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --raw ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [agentshield-backend-net]
+
+  keycloak:
+    <<: *runtime
+    profiles: *core-profiles
+    user: "1000:0"
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    mem_limit: 1536m
+    pids_limit: 256
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Run scripts/bootstrap_dev.py}
+      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:-http://localhost:8080}
+      KC_HEALTH_ENABLED: "true"
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?Run scripts/bootstrap_dev.py}
+    ports: ["127.0.0.1:8080:8080"]
+    volumes:
+      - keycloak_data:/opt/keycloak/data
+      - ./infrastructure/keycloak/agentshield-realm.json:/opt/keycloak/data/import/agentshield-realm.json:ro
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/9000
+          printf 'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
+          IFS= read -r status <&3
+          [[ "$$status" == *" 200 "* ]]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 12
+    networks: [agentshield-frontend-net]
+
+  api:
+    <<: *application
+    profiles: *core-profiles
+    build: {context: ./backend, target: runtime}
+    environment: *runtime-environment
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
+    networks: [agentshield-backend-net, agentshield-frontend-net]
+
+  executor:
+    <<: *application
+    profiles: *core-profiles
+    build: {context: ./backend, target: executor}
+    environment: *runtime-environment
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    networks: [agentshield-backend-net, agentshield-execution-net]
+
+  worker:
+    <<: *application
+    profiles: *core-profiles
+    build: {context: ./backend, target: worker}
+    environment:
+      ENVIRONMENT: development
+      POSTGRES_SERVER: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-agentshield}
+      POSTGRES_USER: agentshield_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/bootstrap_dev.py}
+      POSTGRES_POOL_SIZE: 2
+      POSTGRES_MAX_OVERFLOW: 0
+      SECRET_KEY: ${SECRET_KEY:?Run scripts/bootstrap_dev.py}
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [agentshield-backend-net]
+
+  migrate:
+    <<: *application
+    profiles: [maintenance]
+    build: {context: ./backend, target: runtime}
+    restart: "no"
+    entrypoint: ["alembic"]
+    command: ["heads"]
+    healthcheck: {disable: true}
+    environment:
+      ENVIRONMENT: development
+      POSTGRES_SERVER: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-agentshield}
+      POSTGRES_USER: agentshield_migrator
+      POSTGRES_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Run scripts/bootstrap_dev.py}
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [agentshield-backend-net]
+
+  frontend:
+    <<: *application
+    profiles: *core-profiles
+    build: {context: ./frontend}
+    ports: ["127.0.0.1:3000:8080", "127.0.0.1:8000:8080"]
+    depends_on:
+      api: {condition: service_healthy}
+      executor: {condition: service_healthy}
+    networks: [agentshield-frontend-net, agentshield-execution-net]
+
+  ollama:
+    <<: *application
+    profiles: [local-ai]
+    image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    user: "10003:10003"
+    cpus: 4.0
+    mem_limit: 6g
+    pids_limit: 256
+    network_mode: "service:api"
+    environment:
+      HOME: /tmp
+      OLLAMA_HOST: 127.0.0.1:11434
+      OLLAMA_MODELS: /models
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - type: bind
+        source: ./.agentshield/ollama
+        target: /models
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+networks:
+  agentshield-backend-net:
+    internal: true
+  agentshield-frontend-net:
+  agentshield-execution-net:
+
+volumes:
+  postgres_data:
+  redis_data:
+  keycloak_data:

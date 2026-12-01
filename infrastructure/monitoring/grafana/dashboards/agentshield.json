@@ -1,0 +1,59 @@
+{
+  "annotations": {"list": []},
+  "editable": false,
+  "schemaVersion": 39,
+  "title": "AgentShield observability",
+  "uid": "agentshield-observability",
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Requests per second",
+      "datasource": {"type": "prometheus", "uid": "agentshield-prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [{"refId": "A", "expr": "sum by (status_class) (rate(agentshield_requests_total[5m]))", "legendFormat": "{{status_class}}"}]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "Detections and blocks per second",
+      "datasource": {"type": "prometheus", "uid": "agentshield-prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [
+        {"refId": "A", "expr": "sum by (severity) (rate(agentshield_threats_total[5m]))", "legendFormat": "Detections {{severity}}"},
+        {"refId": "B", "expr": "sum by (stage) (rate(agentshield_blocked_actions_total[5m]))", "legendFormat": "Blocks {{stage}}"}
+      ]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "P95 operation latency",
+      "datasource": {"type": "prometheus", "uid": "agentshield-prometheus"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 8},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(agentshield_scanner_latency_seconds_bucket[5m])))", "legendFormat": "Scanner"},
+        {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(agentshield_policy_latency_seconds_bucket[5m])))", "legendFormat": "Policy"},
+        {"refId": "C", "expr": "histogram_quantile(0.95, sum by (le) (rate(agentshield_tool_execution_latency_seconds_bucket[5m])))", "legendFormat": "Tool execution"}
+      ]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "P95 time to approval decision",
+      "datasource": {"type": "prometheus", "uid": "agentshield-prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 16},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(agentshield_approval_latency_seconds_bucket[5m])))", "legendFormat": "Decision"}]
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "Dependency errors per second",
+      "datasource": {"type": "prometheus", "uid": "agentshield-prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 16},
+      "targets": [{"refId": "A", "expr": "sum by (dependency) (rate(agentshield_dependency_errors_total[5m]))", "legendFormat": "{{dependency}}"}]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Service availability and scrape status",
+      "datasource": {"type": "prometheus", "uid": "agentshield-prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 16},
+      "targets": [
+        {"refId": "A", "expr": "min by (service) (agentshield_service_available)", "legendFormat": "{{service}}"},
+        {"refId": "B", "expr": "min(up{job=\"agentshield-api\"})", "legendFormat": "Prometheus scrape"}
+      ]
+    }
+  ]
+}

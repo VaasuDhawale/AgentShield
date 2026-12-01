@@ -1,0 +1,76 @@
+# Apply in the AgentShield workload namespace through a NetworkPolicy-capable CNI.
+# Pod labels are assigned by the deployment controller and protected by workload RBAC.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentshield-managed-workloads-default-deny
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: agentshield
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentshield-managed-workloads-dns
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: agentshield
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentshield-agents-and-console-to-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: agentshield
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [agent, frontend]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: agentshield
+              app.kubernetes.io/component: api
+      ports:
+        - {protocol: TCP, port: 8000}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentshield-gateway-from-agents-and-console
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: agentshield
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: agentshield
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [agent, frontend]
+      ports:
+        - {protocol: TCP, port: 8000}

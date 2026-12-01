@@ -1,0 +1,298 @@
+name: AgentShield DevSecOps CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agentshield-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-locked CI dependencies
+        run: >-
+          python -m pip install --only-binary=:all: --require-hashes -r requirements-ci.txt
+      - name: Ruff, mypy and Bandit
+        shell: bash
+        run: |
+          failed=0
+          python -m ruff check app || failed=1
+          python -m mypy --explicit-package-bases --no-incremental app || failed=1
+          python -m bandit -r app -ll -ii || failed=1
+          exit "$failed"
+
+  backend-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: >-
+          python -m pip install --only-binary=:all: --require-hashes -r requirements-ci.txt
+      - name: Unit, loopback integration and security regressions
+        run: python -m pytest -q -rs --cov=app.auth --cov=app.execution --cov=app.integrations.mcp --cov=app.security --cov=app.observability.audit --cov-branch --cov-report=term --cov-fail-under=85
+
+  frontend-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - run: >-
+          python -m pip install --only-binary=:all: --require-hashes -r backend/requirements-ci.txt
+      - name: Locked frontend install, checks and build
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm audit --audit-level=high
+          npm --ignore-scripts run lint
+          ./node_modules/.bin/tsc --noEmit --noUnusedLocals --noUnusedParameters
+          npm --ignore-scripts test
+          npm --ignore-scripts run test:components
+          npm --ignore-scripts run build
+      - name: Playwright over the loopback gateway
+        working-directory: frontend
+        run: |
+          ./node_modules/.bin/playwright install --with-deps chromium
+          npm --ignore-scripts run test:e2e:qa -- --reporter line
+
+  storage-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: >-
+          python -m pip install --only-binary=:all: --require-hashes -r backend/requirements-ci.txt
+      - name: Generate credentials for disposable containers
+        run: |
+          python - <<'PY'
+          import os
+          from secrets import token_hex
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for name in ("PHASE16_PG_BOOTSTRAP_PASSWORD", "PHASE16_PG_APP_PASSWORD",
+                           "PHASE16_PG_MIGRATOR_PASSWORD", "PHASE16_REDIS_PASSWORD",
+                           "PHASE16_INSTANCE_MARKER"):
+                  value = token_hex(32)
+                  print("::add-mask::" + value)
+                  env.write(f"{name}={value}\n")
+          PY
+      - run: docker compose -f backend/tests/fixtures/FIXTURE_phase16_services.yml up -d --wait --wait-timeout 120
+      - name: Apply verified fixture migrations and test RLS and Redis
+        working-directory: backend
+        env:
+          AGENTSHIELD_PHASE16_CONTAINER_TESTS: "1"
+        run: python -m pytest -q -rs tests/test_phase16_services.py
+      - name: Stop disposable services
+        if: always()
+        run: |
+          if [ -n "${PHASE16_INSTANCE_MARKER:-}" ]; then
+            docker compose -f backend/tests/fixtures/FIXTURE_phase16_services.yml down
+          fi
+
+  compose-and-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      COMPOSE_PROJECT_NAME: agentshield-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build and start isolated development stack
+        run: |
+          python scripts/bootstrap_dev.py
+          docker compose --profile development config --quiet
+          docker compose --profile development build
+          docker compose --profile development up -d --wait --wait-timeout 180 postgres redis keycloak
+          docker compose --profile development run --rm --build migrate upgrade head
+          docker compose --profile development up -d --wait --wait-timeout 180 api executor worker frontend
+          python scripts/check_development.py
+      - name: Verify restoration in a networkless PostgreSQL container
+        run: |
+          docker compose --profile development exec -T postgres sh -ec \
+            'export PGPASSWORD="$AGENTSHIELD_MIGRATOR_DB_PASSWORD"; exec psql -X -w -h 127.0.0.1 -U agentshield_migrator -d "$POSTGRES_DB" -f -' \
+            < backend/tests/fixtures/FIXTURE_phase17_restore_seed.sql
+          python scripts/postgres_recovery.py backup --output .agentshield/qa.dump
+          sha="$(sha256sum .agentshield/qa.dump | cut -d ' ' -f 1)"
+          revision="$(docker compose --profile development run --rm -T migrate heads | sed -n 's/ (head)$//p')"
+          python scripts/postgres_recovery.py restore-drill --archive .agentshield/qa.dump --sha256 "$sha" \
+            --revision "$revision" --expected-tenants 1 --confirm-isolated
+      - name: Stop isolated development stack
+        if: always()
+        run: |
+          if [ -f .env ]; then
+            docker compose --profile development down
+          fi
+
+  secret-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan Git history without exposing matches
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/source \
+            -v "$PWD:/source:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /source --redact --no-banner
+
+  dependency-review:
+    if: github.event_name == 'pull_request' && (!github.event.repository.private || vars.AGENTSHIELD_CODE_SECURITY == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  codeql:
+    if: "!github.event.repository.private || vars.AGENTSHIELD_CODE_SECURITY == 'true'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+
+  containers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: frontend, context: frontend, target: production}
+          - {name: api, context: backend, target: runtime}
+          - {name: worker, context: backend, target: worker}
+          - {name: executor, context: backend, target: executor}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and export local image
+        env:
+          IMAGE_NAME: ${{ matrix.name }}
+          BUILD_CONTEXT: ${{ matrix.context }}
+          BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p release
+          docker build --target "$BUILD_TARGET" --tag "agentshield:$IMAGE_NAME" "$BUILD_CONTEXT"
+          docker save --output "release/$IMAGE_NAME.tar" "agentshield:$IMAGE_NAME"
+          sha256sum "release/$IMAGE_NAME.tar" > "release/$IMAGE_NAME.sha256"
+      - name: Validate production proxy syntax as its runtime user
+        if: matrix.name == 'frontend'
+        run: |
+          certs="$RUNNER_TEMP/proxy-config-test"
+          mkdir -p "$certs"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -keyout "$certs/privkey.pem" -out "$certs/fullchain.pem"
+          chmod 644 "$certs/privkey.pem" "$certs/fullchain.pem"
+          cp "$certs/fullchain.pem" "$certs/upstream-ca.pem"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 -v "$certs:/run/tls:ro" agentshield:frontend -t
+      - name: Generate CycloneDX SBOM and enforce vulnerability threshold
+        env:
+          IMAGE_NAME: ${{ matrix.name }}
+          TRIVY_IMAGE: aquasec/trivy:0.70.0@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy"
+          scan() {
+            docker run --rm --cap-drop ALL --security-opt no-new-privileges \
+              -v "$PWD/release:/release:ro" -v "$RUNNER_TEMP/trivy:/root/.cache/trivy" "$TRIVY_IMAGE" \
+              image --input "/release/$IMAGE_NAME.tar" "$@"
+          }
+          scan --format cyclonedx --scanners vuln > "release/$IMAGE_NAME.cdx.json"
+          scan --format json --scanners vuln --severity HIGH,CRITICAL --exit-code 1 > "release/$IMAGE_NAME.vulnerabilities.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: agentshield-${{ matrix.name }}
+          path: release/
+          retention-days: 7
+          if-no-files-found: error
+
+  provenance:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AGENTSHIELD_ATTESTATIONS == 'true'
+    needs: [backend-quality, backend-tests, frontend-tests, storage-integration, compose-and-recovery, secret-scan, containers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    strategy:
+      matrix:
+        service: [frontend, api, worker, executor]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agentshield-${{ matrix.service }}
+          path: release/
+      - name: Verify the build artifact checksum
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: sha256sum --check "release/$SERVICE.sha256"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/${{ matrix.service }}.tar

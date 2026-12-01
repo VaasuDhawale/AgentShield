@@ -1,0 +1,80 @@
+x-observability-limits: &observability-limits
+  init: true
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  cpus: 1.0
+  mem_limit: 768m
+  pids_limit: 128
+  stop_grace_period: 20s
+  restart: unless-stopped
+
+services:
+  api:
+    environment:
+      OBSERVABILITY_METRICS_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+    networks:
+      - agentshield-observability
+
+  otel-collector:
+    <<: *observability-limits
+    user: "10001:10001"
+    image: otel/opentelemetry-collector:0.149.0@sha256:dd56aed607fd02f8ac01dddb27a859c0c2cc750539abce927803778fafc736ae
+    profiles: [observability]
+    volumes:
+      - ./infrastructure/monitoring/otel-collector.yml:/etc/otelcol/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "/otelcol", "validate", "--config=/etc/otelcol/config.yaml"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks: [agentshield-observability]
+
+  prometheus:
+    <<: *observability-limits
+    image: prom/prometheus:v3.5.5@sha256:332c2f43e7e389d74d3893b55bb02fbbd684208e681eeb604641d5d769c0fe2a
+    user: "65534:65534"
+    profiles: [observability]
+    volumes:
+      - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - agentshield-prometheus:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    networks: [agentshield-observability]
+
+  grafana:
+    <<: *observability-limits
+    image: grafana/grafana:12.4.3@sha256:2e986801428cd689c2358605289c90ab37d2b39e24808874971f54c99bcdc412
+    user: "472:0"
+    profiles: [observability]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD for the observability profile}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      prometheus: {condition: service_healthy}
+    volumes:
+      - ./infrastructure/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/monitoring/grafana/dashboards:/var/lib/agentshield-dashboards:ro
+      - agentshield-grafana:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    networks: [agentshield-observability]
+
+networks:
+  agentshield-observability:
+    internal: true
+
+volumes:
+  agentshield-prometheus:
+  agentshield-grafana:

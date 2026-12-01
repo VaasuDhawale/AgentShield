@@ -1,0 +1,151 @@
+name: agentshield-production-example
+
+x-runtime: &runtime
+  profiles: [production-example]
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=64m"]
+  cpus: 2.0
+  mem_limit: 1g
+  pids_limit: 128
+  stop_grace_period: 55s
+  restart: unless-stopped
+
+x-environment: &environment
+  ENVIRONMENT: production
+  EXECUTION_ISOLATED: "true"
+  SECRETS_DIRECTORY: /run/secrets/agentshield
+  POSTGRES_SERVER: ${PRODUCTION_POSTGRES_HOST:?Set the managed PostgreSQL DNS name}
+  POSTGRES_PORT: ${PRODUCTION_POSTGRES_PORT:-5432}
+  POSTGRES_DB: ${PRODUCTION_POSTGRES_DB:?Set the AgentShield database name}
+  POSTGRES_USER: agentshield_app
+  POSTGRES_USE_SSL: "true"
+  POSTGRES_CA_CERT: /run/dependency-ca/postgres.pem
+  POSTGRES_POOL_SIZE: 5
+  POSTGRES_MAX_OVERFLOW: 3
+  REDIS_HOST: ${PRODUCTION_REDIS_HOST:?Set the managed Redis DNS name}
+  REDIS_PORT: ${PRODUCTION_REDIS_PORT:-6379}
+  REDIS_USERNAME: ${PRODUCTION_REDIS_USERNAME:?Set the restricted Redis ACL username}
+  REDIS_SSL: "true"
+  REDIS_CA_CERT: /run/dependency-ca/redis.pem
+  KEYCLOAK_SERVER_URL: ${PRODUCTION_KEYCLOAK_URL:?Set the HTTPS Keycloak issuer base}
+  KEYCLOAK_PUBLIC_URL: ${PRODUCTION_KEYCLOAK_URL:?Set the HTTPS Keycloak issuer base}
+  KEYCLOAK_CA_CERT: /run/dependency-ca/keycloak.pem
+  OIDC_REDIRECT_URIS: '["https://${PRODUCTION_CONSOLE_HOST:?Set the console hostname}/auth/callback"]'
+  CORS_ORIGINS: '["https://${PRODUCTION_CONSOLE_HOST:?Set the console hostname}"]'
+  CREDENTIAL_ACTIVE_KEY_ID: ${PRODUCTION_ACTIVE_KEY_ID:?Set the active mounted AES key ID}
+  MCP_ALLOWED_ORIGINS: ${PRODUCTION_MCP_ORIGINS:-[]}
+  LLM_ALLOWED_ORIGINS: ${PRODUCTION_LLM_ORIGINS:-[]}
+  LLM_ALLOWED_MODELS: ${PRODUCTION_LLM_MODELS:-[]}
+  OBSERVABILITY_METRICS_ENABLED: ${PRODUCTION_METRICS_ENABLED:-false}
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${PRODUCTION_OTLP_HTTPS_ENDPOINT:-}
+
+x-app-secrets: &app-secrets
+  type: bind
+  source: ${PRODUCTION_SECRETS_DIR:?Set an operator-provisioned application secret directory}
+  target: /run/secrets/agentshield
+  read_only: true
+  bind: {create_host_path: false}
+
+x-dependency-ca: &dependency-ca
+  type: bind
+  source: ${PRODUCTION_DEPENDENCY_CA_DIR:?Set the managed dependency CA directory}
+  target: /run/dependency-ca
+  read_only: true
+  bind: {create_host_path: false}
+
+services:
+  api:
+    <<: *runtime
+    image: "${PRODUCTION_API_REPOSITORY:?Set the API repository}@sha256:${PRODUCTION_API_SHA256:?Set the approved API digest}"
+    environment:
+      <<: *environment
+      UVICORN_SSL_CERTFILE: /run/tls/fullchain.pem
+      UVICORN_SSL_KEYFILE: /run/tls/privkey.pem
+    volumes:
+      - *app-secrets
+      - *dependency-ca
+      - type: bind
+        source: ${PRODUCTION_API_TLS_DIR:?Set the API server TLS directory}
+        target: /run/tls
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl, urllib.request; urllib.request.urlopen('https://api:8000/health/ready', context=ssl.create_default_context(cafile='/run/tls/ca.pem'), timeout=5).close()"]
+      timeout: 7s
+    networks: [proxy-api, api-egress]
+
+  executor:
+    <<: *runtime
+    image: "${PRODUCTION_EXECUTOR_REPOSITORY:?Set the executor repository}@sha256:${PRODUCTION_EXECUTOR_SHA256:?Set the approved executor digest}"
+    environment:
+      <<: *environment
+      UVICORN_SSL_CERTFILE: /run/tls/fullchain.pem
+      UVICORN_SSL_KEYFILE: /run/tls/privkey.pem
+    volumes:
+      - *app-secrets
+      - *dependency-ca
+      - type: bind
+        source: ${PRODUCTION_EXECUTOR_TLS_DIR:?Set the executor server TLS directory}
+        target: /run/tls
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl, urllib.request; urllib.request.urlopen('https://executor:8000/health/ready', context=ssl.create_default_context(cafile='/run/tls/ca.pem'), timeout=5).close()"]
+      timeout: 7s
+    networks: [proxy-executor, executor-egress]
+
+  worker:
+    <<: *runtime
+    image: "${PRODUCTION_WORKER_REPOSITORY:?Set the worker repository}@sha256:${PRODUCTION_WORKER_SHA256:?Set the approved worker digest}"
+    environment:
+      <<: *environment
+      POSTGRES_POOL_SIZE: 2
+      POSTGRES_MAX_OVERFLOW: 0
+    volumes: [*app-secrets, *dependency-ca]
+    networks: [maintenance-egress]
+
+  migrate:
+    <<: *runtime
+    profiles: [maintenance]
+    image: "${PRODUCTION_API_REPOSITORY:?Set the API repository}@sha256:${PRODUCTION_API_SHA256:?Set the approved API digest}"
+    restart: "no"
+    entrypoint: ["alembic"]
+    command: ["heads"]
+    healthcheck: {disable: true}
+    environment:
+      <<: *environment
+      POSTGRES_USER: agentshield_migrator
+    volumes:
+      - *dependency-ca
+      - type: bind
+        source: ${PRODUCTION_MIGRATOR_SECRETS_DIR:?Set the isolated migration secret directory}
+        target: /run/secrets/agentshield
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [maintenance-egress]
+
+  frontend:
+    <<: *runtime
+    image: "${PRODUCTION_FRONTEND_REPOSITORY:?Set the HTTPS frontend repository}@sha256:${PRODUCTION_FRONTEND_SHA256:?Set the approved frontend digest}"
+    ports: ["${PRODUCTION_BIND_IP:-127.0.0.1}:443:8443"]
+    volumes:
+      - type: bind
+        source: ${PRODUCTION_EDGE_TLS_DIR:?Set the public console TLS directory}
+        target: /run/tls
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on:
+      api: {condition: service_healthy}
+      executor: {condition: service_healthy}
+    networks: [edge, proxy-api, proxy-executor]
+
+networks:
+  edge:
+  proxy-api: {internal: true}
+  proxy-executor: {internal: true}
+  api-egress:
+  executor-egress:
+  maintenance-egress:

@@ -1,0 +1,40 @@
+name: agentshield-phase16
+
+services:
+  postgres-phase16:
+    image: postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    container_name: agentshield-phase16-postgres
+    ports: ["127.0.0.1:55416:5432"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      POSTGRES_DB: agentshield_phase16
+      POSTGRES_USER: agentshield_phase16_bootstrap
+      POSTGRES_PASSWORD: ${PHASE16_PG_BOOTSTRAP_PASSWORD:?Set a unique test bootstrap password}
+      AGENTSHIELD_APP_DB_PASSWORD: ${PHASE16_PG_APP_PASSWORD:?Set a unique test application password}
+      AGENTSHIELD_MIGRATOR_DB_PASSWORD: ${PHASE16_PG_MIGRATOR_PASSWORD:?Set a unique test migration password}
+      PHASE16_INSTANCE_MARKER: ${PHASE16_INSTANCE_MARKER:?Set a unique test instance marker}
+    tmpfs: ["/var/lib/postgresql/data:rw,nosuid,nodev,size=512m"]
+    volumes:
+      - ../../../infrastructure/docker/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./FIXTURE_phase16_marker.sql:/docker-entrypoint-initdb.d/02-target-marker.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "agentshield_app", "-d", "agentshield_phase16"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis-phase16:
+    image: redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    container_name: agentshield-phase16-redis
+    ports: ["127.0.0.1:56379:6379"]
+    security_opt: ["no-new-privileges:true"]
+    command: ["redis-server", "--requirepass", "${PHASE16_REDIS_PASSWORD:?Set a unique test Redis password}",
+              "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    environment:
+      REDISCLI_AUTH: ${PHASE16_REDIS_PASSWORD:?Set a unique test Redis password}
+    tmpfs: ["/data:rw,nosuid,nodev,size=128m"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --raw ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20

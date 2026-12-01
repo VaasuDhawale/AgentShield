@@ -1,0 +1,111 @@
+{
+  "id": "agentshield",
+  "realm": "agentshield",
+  "displayName": "AgentShield AI Governance",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": true,
+  "editUsernameAllowed": false,
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "maxFailureWaitSeconds": 900,
+  "minimumQuickLoginWaitSeconds": 60,
+  "waitIncrementSeconds": 60,
+  "quickLoginCheckMilliSeconds": 1000,
+  "maxDeltaTimeSeconds": 43200,
+  "failureFactor": 5,
+  "defaultRoles": [
+    "offline_access",
+    "uma_authorization"
+  ],
+  "roles": {
+    "realm": [
+      {
+        "name": "Tenant Admin",
+        "description": "Tenant administrator with full governance authority"
+      },
+      {
+        "name": "Security Analyst",
+        "description": "Security operations analyst for threat and incident triage"
+      },
+      {
+        "name": "Policy Admin",
+        "description": "Policy administrator authoring agent guardrails"
+      },
+      {
+        "name": "Approver",
+        "description": "Human-in-the-Loop authorization approver"
+      },
+      {
+        "name": "Auditor",
+        "description": "Compliance and audit log reviewer"
+      },
+      {
+        "name": "Viewer",
+        "description": "Read-only SOC observer"
+      },
+      {
+        "name": "Restricted Platform Admin",
+        "description": "Platform administrator restricted to system settings"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "agentshield-api",
+      "name": "AgentShield API Backend",
+      "enabled": true,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${KEYCLOAK_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "attributes": {"pkce.code.challenge.method": "S256"},
+      "protocolMappers": [
+        {
+          "name": "AgentShield API access-token audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "agentshield-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ],
+      "publicClient": false,
+      "redirectUris": [
+        "http://localhost:8000/v1/auth/callback",
+        "http://127.0.0.1:8000/v1/auth/callback",
+        "http://localhost:3000/auth/callback",
+        "http://127.0.0.1:3000/auth/callback"
+      ],
+      "webOrigins": [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000"
+      ]
+    },
+    {
+      "clientId": "agentshield-frontend",
+      "name": "AgentShield SOC Frontend Console",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "pkceCodeChallengeMethod": "S256",
+      "redirectUris": [
+        "http://localhost:3000/*",
+        "http://127.0.0.1:3000/*"
+      ],
+      "webOrigins": [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000"
+      ]
+    }
+  ]
+}
