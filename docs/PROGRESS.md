@@ -6,12 +6,15 @@ This document tracks completed, active, and planned engineering work across all 
 
 ## Status Summary
 
-- **Current Status**: Phase 13 API integration implemented and verified with local HTTP, SQLite, and client tests
-- **Pending Verification**: Frontend dependency installation and lockfile, full build, live Keycloak and PostgreSQL checks, Playwright acceptance, Docker monitoring, and OTLP export
+- Phase 19 CI/CD remediation is verified on `main` at `66ed76e`. The hosted run finished with 12 passing jobs and two conditional skips. [GitHub Actions run](https://github.com/VaasuDhawale/AgentShield/actions/runs/46710202445)
+- Phase 20 assessed all 17 open Dependabot PRs and one closed PR. Six are candidates after verification. GitHub's PR dependency-review gate and compatible monitoring patches need follow-up before accepting updates. [Dependency review](DEPENDENCY_REVIEW.md)
+- Continue release-candidate verification for real operator sign-in, native inference, and deployment-specific monitoring. [Release checklist](RELEASE_CHECKLIST.md)
 
 ---
 
 ## Phase Breakdown
+
+Earlier entries retain the verification limits recorded at the time of each phase.
 
 ### [x] Phase 1: Project Initiation, Governance & Directives
 - [x] Establish permanent engineering directives (`AGENTS.md`).
@@ -237,3 +240,22 @@ This document tracks completed, active, and planned engineering work across all 
 - [ ] Run automated vulnerability scans (Bandit for Python, npm audit / Trivy for frontend).
 - [ ] Validate fail-closed behavior under simulated infrastructure failure (DB down, Redis down, AI model timeout).
 - [ ] Verify complete compliance against `docs/SECURITY_CHECKLIST.md`.
+
+---
+
+### [x] Phase 19 — CI/CD failure remediation
+
+- [x] Backend quality. Resolved 181 Ruff diagnostics and 428 mypy errors. Strict mypy, Ruff, Bandit, the backend suite, and the OpenAPI contract comparison passed.
+- [x] Docker Compose and recovery. Corrected Keycloak's PKCE attribute and accepted the worker's bounded database connection pool. The isolated stack started, applied PostgreSQL migrations, and passed the backup and restore drill.
+- [x] Container scanning. Gave Trivy a writable cache, updated platform packages, and confined pip to the build stage. All four image builds produced CycloneDX SBOMs and passed the HIGH and CRITICAL gate.
+- [x] Secret scanning. Reviewed the five historical fixture and placeholder matches and confirmed exact commit, file, rule, and line fingerprints. The full history scan passed.
+- [x] Release verification. Confirmed `66ed76e` is the current `main` commit and recorded the latest job outcomes and local evidence. [CI remediation report](CI_REMEDIATION_REPORT.md)
+
+---
+
+### [x] Phase 20 — Dependabot and dependency management review
+
+- [x] Reviewed the exact versions, diffs, hosted jobs and upstream release information for 17 open Dependabot PRs and one closed PR. Recorded individual compatibility, security and verification requirements.
+- [x] Validated the local Dependabot policy with weekly schedules, version-update grouping, and individual reviews for coupled packages and image updates. Published package audits reported zero known matches in the checked locks and 22 exact PR versions.
+- [ ] Check GitHub dependency graph and alert settings. Resolve the PR-only dependency-review HTTP 403 and confirm the existing high-severity gate on a fresh run.
+- [ ] Verify a compatible Grafana 12.4 security patch and the optional monitoring images. Request approved Dependabot rebases for the six candidates and validate each refreshed PR before proposing a merge. [Dependency review and checkpoints](DEPENDENCY_REVIEW.md)
