@@ -1,0 +1,7 @@
+# Exact historical findings from the publication commit. Keep all other history and future edits in scope.
+# Signing key and API key fixtures, an invalid PEM fixture, and a rejected placeholder.
+2f580cb43a33eea23ab8c914a8a4c915ac6d9dd4:backend/tests/conftest.py:generic-api-key:29
+2f580cb43a33eea23ab8c914a8a4c915ac6d9dd4:backend/tests/test_config.py:generic-api-key:23
+2f580cb43a33eea23ab8c914a8a4c915ac6d9dd4:backend/app/core/config.py:generic-api-key:262
+2f580cb43a33eea23ab8c914a8a4c915ac6d9dd4:backend/tests/test_dlp.py:private-key:77
+2f580cb43a33eea23ab8c914a8a4c915ac6d9dd4:backend/tests/test_dlp.py:generic-api-key:84

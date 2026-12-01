@@ -141,6 +141,15 @@ jobs:
       - name: Build and start isolated development stack
         run: |
           python scripts/bootstrap_dev.py
+          python - <<'PY'
+          from pathlib import Path
+          from scripts.bootstrap_dev import SECRET_NAMES
+
+          for line in Path(".env").read_text(encoding="utf-8").splitlines():
+              name, _, value = line.partition("=")
+              if name in SECRET_NAMES:
+                  print("::add-mask::" + value)
+          PY
           docker compose --profile development config --quiet
           docker compose --profile development build
           docker compose --profile development up -d --wait --wait-timeout 180 postgres redis keycloak
@@ -157,6 +166,17 @@ jobs:
           revision="$(docker compose --profile development run --rm -T migrate heads | sed -n 's/ (head)$//p')"
           python scripts/postgres_recovery.py restore-drill --archive .agentshield/qa.dump --sha256 "$sha" \
             --revision "$revision" --expected-tenants 1 --confirm-isolated
+      - name: Report development service health on failure
+        if: failure()
+        run: |
+          if [ -f .env ]; then
+            docker compose --profile development ps --all
+            docker compose --profile development logs --no-color --tail 100 keycloak
+            keycloak="$(docker compose --profile development ps --all --quiet keycloak)"
+            if [ -n "$keycloak" ]; then
+              docker inspect --format '{{json .State.Health}}' "$keycloak"
+            fi
+          fi
       - name: Stop isolated development stack
         if: always()
         run: |
@@ -178,7 +198,7 @@ jobs:
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/source \
             -v "$PWD:/source:ro" \
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
-            git /source --redact --no-banner
+            git /source --redact --no-banner --gitleaks-ignore-path /source/.gitleaksignore
 
   dependency-review:
     if: github.event_name == 'pull_request' && (!github.event.repository.private || vars.AGENTSHIELD_CODE_SECURITY == 'true')
@@ -258,8 +278,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/trivy"
           scan() {
             docker run --rm --cap-drop ALL --security-opt no-new-privileges \
-              -v "$PWD/release:/release:ro" -v "$RUNNER_TEMP/trivy:/root/.cache/trivy" "$TRIVY_IMAGE" \
-              image --input "/release/$IMAGE_NAME.tar" "$@"
+              --user "$(id -u):$(id -g)" -e HOME=/tmp \
+              -v "$PWD/release:/release:ro" -v "$RUNNER_TEMP/trivy:/cache" "$TRIVY_IMAGE" \
+              --cache-dir /cache image --input "/release/$IMAGE_NAME.tar" "$@"
           }
           scan --format cyclonedx --scanners vuln > "release/$IMAGE_NAME.cdx.json"
           scan --format json --scanners vuln --severity HIGH,CRITICAL --exit-code 1 > "release/$IMAGE_NAME.vulnerabilities.json"
