@@ -21,7 +21,7 @@ services:
   otel-collector:
     <<: *observability-limits
     user: "10001:10001"
-    image: otel/opentelemetry-collector:0.149.0@sha256:dd56aed607fd02f8ac01dddb27a859c0c2cc750539abce927803778fafc736ae
+    image: otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334
     profiles: [observability]
     volumes:
       - ./infrastructure/monitoring/otel-collector.yml:/etc/otelcol/config.yaml:ro
