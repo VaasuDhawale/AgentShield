@@ -171,11 +171,13 @@ jobs:
         run: |
           if [ -f .env ]; then
             docker compose --profile development ps --all
-            docker compose --profile development logs --no-color --tail 100 keycloak
-            keycloak="$(docker compose --profile development ps --all --quiet keycloak)"
-            if [ -n "$keycloak" ]; then
-              docker inspect --format '{{json .State.Health}}' "$keycloak"
-            fi
+            docker compose --profile development logs --no-color --tail 80 keycloak api executor worker frontend
+            for service in keycloak api executor worker frontend; do
+              container="$(docker compose --profile development ps --all --quiet "$service")"
+              if [ -n "$container" ]; then
+                docker inspect --format '{{.Name}} {{json .State.Health}}' "$container"
+              fi
+            done
           fi
       - name: Stop isolated development stack
         if: always()
