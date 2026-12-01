@@ -17,10 +17,9 @@ import hmac
 import math
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional, Pattern
+from typing import Any, List, Pattern
 
 from app.core.config import settings
-
 
 # ---------------------------------------------------------------------------
 # Finding dataclass (internal — not Pydantic; engine converts to schema)
@@ -36,7 +35,7 @@ class RawFinding:
     score: float
     matched_text: str            # used only for fingerprinting then discarded
     recognizer_id: str
-    metadata: dict = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +55,7 @@ class BaseRecognizer:
         raise NotImplementedError
 
     def _bounded_finditer(
-        self, pattern: Pattern, text: str, entity_type: str, score: float, **extra_meta
+        self, pattern: Pattern[str], text: str, entity_type: str, score: float, **extra_meta: Any
     ) -> List[RawFinding]:
         """Run a compiled regex with bounded match length enforcement."""
         findings: List[RawFinding] = []

@@ -12,6 +12,7 @@ import time
 from typing import Any, AsyncGenerator, Optional
 
 from sqlalchemy import event, func, select, text
+from sqlalchemy.engine import Connection, ExceptionContext, ExecutionContext
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -30,19 +31,19 @@ _session_factory: Optional[async_sessionmaker[AsyncSession]] = None
 
 def _instrument_engine(engine: AsyncEngine) -> None:
     @event.listens_for(engine.sync_engine, "before_cursor_execute")
-    def before_query(conn, cursor, statement, parameters, context, executemany):
-        context.agentshield_db_span = (time.perf_counter(), database_span())
+    def before_query(conn: Connection, cursor: object, statement: str, parameters: object, context: ExecutionContext, executemany: bool) -> None:
+        context.agentshield_db_span = (time.perf_counter(), database_span())  # type: ignore[attr-defined]
 
     @event.listens_for(engine.sync_engine, "after_cursor_execute")
-    def after_query(conn, cursor, statement, parameters, context, executemany):
-        start, operation = context.agentshield_db_span
+    def after_query(conn: Connection, cursor: object, statement: str, parameters: object, context: ExecutionContext, executemany: bool) -> None:
+        start, operation = context.agentshield_db_span  # type: ignore[attr-defined]
         metrics.observe("database_latency_seconds", time.perf_counter() - start)
         metrics.dependency("database", True)
         if operation is not None:
             operation.end()
 
     @event.listens_for(engine.sync_engine, "handle_error")
-    def query_error(error):
+    def query_error(error: ExceptionContext) -> None:
         measurement = getattr(error.execution_context, "agentshield_db_span", None)
         if measurement is not None:
             start, operation = measurement
@@ -118,7 +119,8 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
     global _session_factory
     if _session_factory is None:
         get_engine()
-    assert _session_factory is not None
+    if _session_factory is None:
+        raise RuntimeError("Database session factory initialization failed")
     return _session_factory
 
 

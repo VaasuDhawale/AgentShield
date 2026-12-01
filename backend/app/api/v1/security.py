@@ -19,25 +19,31 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, func
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import get_current_user_and_tenant, require_permissions, verify_csrf_token
+from app.auth.dependencies import (
+    AuthContext,
+    get_current_user_and_tenant,
+    require_permissions,
+    verify_csrf_token,
+)
 from app.core.database import get_db
 from app.models.agent import Agent
 from app.models.execution import SecurityScan
 from app.observability.audit import record_audit_evidence
 from app.schemas.security import (
+    DetectorStatus,
+    EvidenceItem,
     PaginatedScanList,
+    ScanDisposition,
+    ScanSeverity,
     SecurityScanListItem,
     SecurityScanRequest,
     SecurityScanResponse,
-    ScanDisposition,
-    ScanSeverity,
-    DetectorStatus,
     ThreatCategory,
 )
-from app.security.pipeline import run_detection_pipeline, _PipelineInputError
+from app.security.pipeline import _PipelineInputError, run_detection_pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +64,7 @@ router = APIRouter(prefix="/security", tags=["Security"])
 )
 async def submit_scan(
     request: SecurityScanRequest,
-    auth: tuple = Depends(get_current_user_and_tenant),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> SecurityScanResponse:
     user, tenant, _ = auth
@@ -76,7 +82,7 @@ async def submit_scan(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
-        )
+        ) from None
 
     try:
         scan_record = SecurityScan(
@@ -132,8 +138,8 @@ async def list_scans(
     agent_id: uuid.UUID | None = None,
     start: datetime | None = None,
     end: datetime | None = None,
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("threats:read")),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("threats:read")),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedScanList:
     _, tenant, _ = auth
@@ -157,14 +163,14 @@ async def list_scans(
         try:
             ScanDisposition(disposition)
         except ValueError:
-            raise HTTPException(status_code=422, detail=f"Invalid disposition value: {disposition}")
+            raise HTTPException(status_code=422, detail=f"Invalid disposition value: {disposition}") from None
         base_query = base_query.where(SecurityScan.disposition == disposition)
 
     if severity:
         try:
             ScanSeverity(severity)
         except ValueError:
-            raise HTTPException(status_code=422, detail=f"Invalid severity value: {severity}")
+            raise HTTPException(status_code=422, detail=f"Invalid severity value: {severity}") from None
         base_query = base_query.where(SecurityScan.severity == severity)
 
     count_result = await db.execute(
@@ -207,8 +213,8 @@ async def list_scans(
 )
 async def get_scan(
     scan_id: uuid.UUID,
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("threats:read")),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("threats:read")),
     db: AsyncSession = Depends(get_db),
 ) -> SecurityScanResponse:
     _, tenant, _ = auth
@@ -233,7 +239,7 @@ async def get_scan(
         severity=ScanSeverity(scan.severity),
         threat_categories=[ThreatCategory(c) for c in (scan.threat_categories or [])],
         classifier_scores=scan.classifier_scores or {},
-        evidence=[{**item, "matched_fragment": None} for item in (scan.evidence or [])],
+        evidence=[EvidenceItem.model_validate({**item, "matched_fragment": None}) for item in (scan.evidence or [])],
         model_version=scan.model_version,
         processing_time_ms=scan.processing_time_ms,
         chunks_analyzed=scan.chunks_analyzed,

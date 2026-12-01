@@ -3,16 +3,33 @@
 import hashlib
 import math
 import re
+from collections.abc import Mapping
 from datetime import datetime, timezone
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
-from app.models.audit import AuditLog, AuditUnscopedLock, OutboxEvent, SystemAuditLog, SystemAuditOutbox
+from app.models.audit import (
+    AuditLog,
+    AuditUnscopedLock,
+    OutboxEvent,
+    SystemAuditLog,
+    SystemAuditOutbox,
+)
 from app.models.execution import Execution
-from app.observability.contracts import AuditEnvelope, AuditRecord, GENESIS, canonical_json, hash_record
+from app.observability.contracts import (
+    GENESIS,
+    AuditEnvelope,
+    AuditRecord,
+    Decision,
+    Severity,
+    canonical_json,
+    hash_record,
+)
 from app.observability.telemetry import metrics, trace_id_ctx
 from app.security.policies.engine import lock_policy_tenant
 from app.services.security_alerts import stage_security_alert
@@ -34,21 +51,21 @@ _SEVERITIES = {"INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"}
 _DECISIONS = {"ALLOW", "DENY", "REQUIRE_APPROVAL"}
 
 
-def _uuid(value) -> UUID | None:
+def _uuid(value: object) -> UUID | None:
     try:
-        return value if isinstance(value, UUID) else UUID(value)
+        return value if isinstance(value, UUID) else UUID(value) if isinstance(value, str) else None
     except (ValueError, TypeError, AttributeError):
         return None
 
 
-def _metadata(payload: dict) -> dict:
-    safe = {}
+def _metadata(payload: Mapping[str, object]) -> dict[str, int | float | bool | str]:
+    safe: dict[str, int | float | bool | str] = {}
     for name, value in payload.items():
         if name in _ID_FIELDS and (identifier := _uuid(value)) is not None:
             safe[name] = str(identifier)
-        if name in _NUMBERS and type(value) in (float, int) and 0 <= value <= 1_000_000_000 and math.isfinite(value):
+        if name in _NUMBERS and isinstance(value, (float, int)) and not isinstance(value, bool) and 0 <= value <= 1_000_000_000 and math.isfinite(value):
             safe[name] = value
-        if name in _FLAGS and type(value) is bool:
+        if name in _FLAGS and isinstance(value, bool):
             safe[name] = value
         if name in _ENUMS and isinstance(value, str) and value in _ENUMS[name]:
             safe[name] = value
@@ -66,19 +83,19 @@ async def _lock_chain(db: AsyncSession, tenant_id: UUID | None) -> None:
 
 
 def to_record(row: AuditLog | SystemAuditLog) -> AuditRecord:
-    return AuditRecord(
+    return AuditRecord.model_validate(dict(
         event_id=row.id, tenant_id=row.tenant_id if isinstance(row, AuditLog) else None,
         actor_id=row.actor_id, agent_id=row.agent_id,
         execution_id=row.execution_id, trace_id=row.trace_id, event_type=row.action, timestamp=row.created_at,
         severity=row.severity, risk_score=row.risk_score, decision=row.decision, policy_version=row.policy_version,
         metadata=row.sanitized_metadata or {}, sequence=row.sequence,
         previous_hash=row.previous_record_hash, record_hash=row.record_signature,
-    )
+    ))
 
 
 async def record_audit_evidence(
     db: AsyncSession, *, tenant_id: UUID | None, actor_id: str, actor_type: str,
-    action: str, target_resource: str, payload: dict, agent_id: UUID | None = None,
+    action: str, target_resource: str, payload: Mapping[str, Any], agent_id: UUID | None = None,
     execution_id: UUID | None = None, severity: str | None = None,
     risk_score: float | None = None, decision: str | None = None, policy_version: str | None = None,
 ) -> AuditRecord:
@@ -103,17 +120,24 @@ async def record_audit_evidence(
             payload = {"tool_id": execution.tool_id, **payload}
     if risk_score is None:
         risk_score = payload.get("risk_score")
-    if type(risk_score) not in (float, int) or not 0 <= risk_score <= 100:
+    if not isinstance(risk_score, (float, int)) or isinstance(risk_score, bool) or not 0 <= risk_score <= 100:
         risk_score = None
     decision = decision or payload.get("decision")
     policy_version = policy_version or payload.get("policy_version")
-    ledger = SystemAuditLog if tenant_id is None else AuditLog
-    head = select(ledger.sequence, ledger.record_signature).where(ledger.sequence.is_not(None))
+    ledger: type[SystemAuditLog] | type[AuditLog] = SystemAuditLog if tenant_id is None else AuditLog
+    if tenant_id is None:
+        sequence_column = cast(InstrumentedAttribute[int | None], SystemAuditLog.sequence)
+        digest_column = SystemAuditLog.record_signature
+    else:
+        sequence_column, digest_column = AuditLog.sequence, AuditLog.record_signature
+    head = select(sequence_column, digest_column).where(sequence_column.is_not(None))
     if tenant_id is not None:
         head = head.where(AuditLog.tenant_id == tenant_id)
-    prior = (await db.execute(head.order_by(ledger.sequence.desc()).limit(1))).one_or_none()
-    previous_hash = prior.record_signature if prior else GENESIS
-    sequence = prior.sequence + 1 if prior else 1
+    prior = (await db.execute(head.order_by(sequence_column.desc()).limit(1))).one_or_none()
+    previous_hash = prior[1] if prior else GENESIS
+    if prior and prior[0] is None:
+        raise ValueError("Invalid audit sequence")
+    sequence = (prior[0] or 0) + 1 if prior else 1
     clean_actor = _uuid(actor_id.removeprefix("agent-credential:"))
     if clean_actor:
         actor_id = f"agent-credential:{clean_actor}" if actor_id.startswith("agent-credential:") else str(clean_actor)
@@ -122,8 +146,8 @@ async def record_audit_evidence(
     event = AuditEnvelope(
         event_id=uuid4(), tenant_id=tenant_id, actor_id=actor_id, agent_id=agent_id, execution_id=execution_id,
         trace_id=trace_id_ctx.get() or uuid4().hex, event_type=action if _EVENT_TYPE.fullmatch(action) else "AUDIT_EVENT",
-        timestamp=datetime.now(timezone.utc), severity=severity if severity in _SEVERITIES else "INFO",
-        risk_score=risk_score, decision=decision if isinstance(decision, str) and decision in _DECISIONS else None,
+        timestamp=datetime.now(timezone.utc), severity=cast(Severity, severity) if severity in _SEVERITIES else "INFO",
+        risk_score=risk_score, decision=cast(Decision, decision) if isinstance(decision, str) and decision in _DECISIONS else None,
         policy_version=policy_version if isinstance(policy_version, str) and _VERSION.fullmatch(policy_version) else None,
         metadata=_metadata(payload), sequence=sequence,
     )
@@ -136,10 +160,11 @@ async def record_audit_evidence(
                  sequence=sequence, agent_id=event.agent_id, execution_id=event.execution_id, trace_id=event.trace_id,
                  severity=event.severity, risk_score=event.risk_score, decision=event.decision,
                  policy_version=event.policy_version, sanitized_metadata=event.metadata)
+    pending: SystemAuditOutbox | OutboxEvent
     if tenant_id is None:
         pending = SystemAuditOutbox(id=event.event_id, event_type=event.event_type, sequence=sequence)
     else:
-        stored.tenant_id = tenant_id
+        cast(AuditLog, stored).tenant_id = tenant_id
         pending = OutboxEvent(id=event.event_id, tenant_id=tenant_id, aggregate_type="SECURITY_EVENT",
                               aggregate_id=str(event.event_id), event_type=event.event_type, payload={"sequence": sequence})
     db.add_all([stored, pending])

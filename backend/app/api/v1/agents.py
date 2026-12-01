@@ -11,18 +11,41 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import service
-from app.auth.crypto import decrypt_integration_credential, encrypt_integration_credential, generate_agent_key_pair
-from app.auth.dependencies import authenticate_agent, get_current_user_and_tenant, require_permissions, verify_csrf_token
+from app.auth.crypto import (
+    decrypt_integration_credential,
+    encrypt_integration_credential,
+    generate_agent_key_pair,
+)
+from app.auth.dependencies import (
+    AuthContext,
+    authenticate_agent,
+    get_current_user_and_tenant,
+    require_permissions,
+    verify_csrf_token,
+)
 from app.auth.roles import AgentCapabilityScope
 from app.core.database import bind_tenant_context, get_db
-from app.llm.providers import Generation, GenerationError, HTTPProvider, LLMProvider, Message, ModelConfig, ProviderKind, provider_origin
+from app.llm.providers import (
+    Generation,
+    GenerationError,
+    HTTPProvider,
+    LLMProvider,
+    Message,
+    ModelConfig,
+    ProviderKind,
+    provider_origin,
+)
 from app.models.agent import Agent, AgentCapability, AgentCredential
 from app.models.agent_runtime import AgentRun, DelegationGrant, LLMProfile
 from app.models.execution import Execution
+from app.observability.audit import record_audit_evidence
 from app.schemas.dlp import DataClassification
 from app.schemas.risk_policy import EnforcementDecision, PolicyEvaluationContext, RiskSeverity
-from app.security.approvals.service import record_audit_evidence
-from app.security.policies.engine import evaluate_policies, load_active_tenant_rules, lock_policy_tenant
+from app.security.policies.engine import (
+    evaluate_policies,
+    load_active_tenant_rules,
+    lock_policy_tenant,
+)
 
 router = APIRouter(tags=["Agents and LLMs"])
 _csrf = Depends(verify_csrf_token)
@@ -32,7 +55,7 @@ _keys = Depends(require_permissions("credentials:manage"))
 _publish = Depends(require_permissions("policies:publish"))
 _provider: LLMProvider = HTTPProvider()
 AgentAuth = Annotated[tuple[Agent, AgentCredential], Depends(authenticate_agent)]
-UserAuth = Annotated[tuple, Depends(get_current_user_and_tenant)]
+UserAuth = Annotated[AuthContext, Depends(get_current_user_and_tenant)]
 Db = Annotated[AsyncSession, Depends(get_db)]
 Capability = Annotated[str, Field(pattern=r"^[A-Za-z0-9:_-]{1,60}$")]
 
@@ -153,13 +176,13 @@ class ModelProfileResponse(StrictModel):
     approved: bool
 
 
-def _agent(row: Agent) -> dict:
+def _agent(row: Agent) -> dict[str, object]:
     return {"id": row.id, "tenant_id": row.tenant_id, "slug": row.slug, "name": row.name, "status": row.status,
             "model_profile_id": row.model_profile_id, "risk": row.risk_level, "last_heartbeat_at": row.last_heartbeat_at,
             "requests_per_minute": row.requests_per_minute, "tokens_per_minute": row.tokens_per_minute}
 
 
-def _run(row) -> dict:
+def _run(row: AgentRun) -> dict[str, object]:
     return {"id": row.id, "agent_id": row.agent_id, "parent_run_id": row.parent_run_id, "expires_at": row.expires_at,
             "scopes": row.scopes, "capabilities": row.capabilities}
 
@@ -176,12 +199,14 @@ def _key_context(profile: LLMProfile) -> bytes:
     return f"agentshield:llm:{profile.tenant_id}:{profile.id}:{profile.endpoint}".encode()
 
 
-async def _access(db, auth, scope: str, run_id: UUID | None, operation: str, tokens: int = 0):
+async def _access(db: AsyncSession, auth: tuple[Agent, AgentCredential], scope: str, run_id: UUID | None, operation: str, tokens: int = 0) -> tuple[Agent, AgentCredential, AgentRun | None]:
     agent_id, tenant_id, credential_id = auth[0].id, auth[0].tenant_id, auth[1].id
     await lock_policy_tenant(db, tenant_id)
     try:
         credential = await service.current_key(db, tenant_id, credential_id)
         agent = await db.get(Agent, agent_id, populate_existing=True)
+        if agent is None:
+            raise LookupError("Agent is unavailable")
         run = await service.authorize_run(db, credential, run_id, scope)
         await service.account(db, agent, operation, tokens)
     except service.BudgetExceeded as exc:
@@ -191,20 +216,20 @@ async def _access(db, auth, scope: str, run_id: UUID | None, operation: str, tok
     return agent, credential, run
 
 
-async def _human_audit(db, auth, action, target):
+async def _human_audit(db: AsyncSession, auth: AuthContext, action: str, target: str) -> None:
     await record_audit_evidence(db, tenant_id=auth[1].id, actor_id=str(auth[0].id), actor_type="USER",
                                 action=action, target_resource=target, payload={})
 
 
 @router.get("/llm/profiles", response_model=list[ModelProfileResponse], dependencies=[_read])
-async def list_profiles(auth: UserAuth, db: Db, page: int = Query(1, ge=1)):
+async def list_profiles(auth: UserAuth, db: Db, page: int = Query(1, ge=1)) -> list[dict[str, object]]:
     rows = await db.scalars(select(LLMProfile).where(LLMProfile.tenant_id == auth[1].id)
                             .order_by(LLMProfile.name, LLMProfile.id).offset((page - 1) * 50).limit(50))
     return [{"id": row.id, "name": row.name, "provider": row.provider, "approved": row.approved} for row in rows]
 
 
 @router.post("/llm/profiles", status_code=201, response_model=ModelProfileResponse, dependencies=[_csrf, _keys])
-async def register_profile(body: ProfileRequest, auth: UserAuth, db: Db):
+async def register_profile(body: ProfileRequest, auth: UserAuth, db: Db) -> dict[str, object]:
     tenant_id = auth[1].id
     try:
         provider_origin(body.endpoint, body.provider)
@@ -228,8 +253,8 @@ async def register_profile(body: ProfileRequest, auth: UserAuth, db: Db):
     return {"id": row.id, "name": row.name, "provider": row.provider, "approved": row.approved}
 
 
-@router.post("/llm/profiles/{profile_id}/approve", dependencies=[_csrf, _publish])
-async def approve_profile(profile_id: UUID, auth: UserAuth, db: Db):
+@router.post("/llm/profiles/{profile_id}/approve", dependencies=[_csrf, _publish], response_model=None)
+async def approve_profile(profile_id: UUID, auth: UserAuth, db: Db) -> dict[str, object]:
     await lock_policy_tenant(db, auth[1].id)
     profile = await _profile(db, auth[1].id, profile_id)
     if profile.registered_by == auth[0].id and not profile.approved:
@@ -240,7 +265,7 @@ async def approve_profile(profile_id: UUID, auth: UserAuth, db: Db):
 
 
 @router.post("/agents", status_code=201, response_model=AgentRegistrationResponse, dependencies=[_csrf, _write, _keys])
-async def register_agent(body: Registration, auth: UserAuth, db: Db, response: Response):
+async def register_agent(body: Registration, auth: UserAuth, db: Db, response: Response) -> dict[str, object]:
     tenant_id = auth[1].id
     await lock_policy_tenant(db, tenant_id)
     if any(capability.startswith("mcp:") for capability in body.capabilities):
@@ -264,7 +289,7 @@ async def register_agent(body: Registration, auth: UserAuth, db: Db, response: R
 
 
 @router.patch("/agents/{agent_id}", response_model=AgentResponse, dependencies=[_csrf, _write])
-async def update_agent(agent_id: UUID, body: AgentUpdate, auth: UserAuth, db: Db):
+async def update_agent(agent_id: UUID, body: AgentUpdate, auth: UserAuth, db: Db) -> dict[str, object]:
     await lock_policy_tenant(db, auth[1].id)
     row = await db.scalar(select(Agent).where(Agent.id == agent_id, Agent.tenant_id == auth[1].id))
     if row is None:
@@ -285,7 +310,7 @@ async def update_agent(agent_id: UUID, body: AgentUpdate, auth: UserAuth, db: Db
 
 
 @router.put("/agents/{agent_id}/capabilities/{name}", response_model=CapabilityResponse, dependencies=[_csrf, _write])
-async def update_capability(agent_id: UUID, name: Capability, body: CapabilityUpdate, auth: UserAuth, db: Db):
+async def update_capability(agent_id: UUID, name: Capability, body: CapabilityUpdate, auth: UserAuth, db: Db) -> dict[str, object]:
     tenant_id = auth[1].id
     if name.startswith("mcp:"):
         raise HTTPException(422, "MCP capability grants require a reviewed tool")
@@ -303,13 +328,13 @@ async def update_capability(agent_id: UUID, name: Capability, body: CapabilityUp
 
 
 @router.get("/agents", response_model=list[AgentResponse], dependencies=[_read])
-async def list_agents(auth: UserAuth, db: Db, page: int = Query(1, ge=1)):
+async def list_agents(auth: UserAuth, db: Db, page: int = Query(1, ge=1)) -> list[dict[str, object]]:
     agents = await db.scalars(select(Agent).where(Agent.tenant_id == auth[1].id).order_by(Agent.slug).offset((page-1)*50).limit(50))
     return [_agent(agent) for agent in agents]
 
 
 @router.get("/agents/{agent_id}", response_model=AgentResponse, dependencies=[_read])
-async def agent_detail(agent_id: UUID, auth: UserAuth, db: Db):
+async def agent_detail(agent_id: UUID, auth: UserAuth, db: Db) -> dict[str, object]:
     row = await db.scalar(select(Agent).where(Agent.tenant_id == auth[1].id, Agent.id == agent_id))
     if row is None:
         raise HTTPException(404, "Agent not found")
@@ -317,7 +342,7 @@ async def agent_detail(agent_id: UUID, auth: UserAuth, db: Db):
 
 
 @router.get("/agents/{agent_id}/capabilities", response_model=list[CapabilityResponse], dependencies=[_read])
-async def list_capabilities(agent_id: UUID, auth: UserAuth, db: Db, page: int = Query(1, ge=1)):
+async def list_capabilities(agent_id: UUID, auth: UserAuth, db: Db, page: int = Query(1, ge=1)) -> list[dict[str, object]]:
     await agent_detail(agent_id, auth, db)
     rows = await db.scalars(select(AgentCapability).where(AgentCapability.tenant_id == auth[1].id, AgentCapability.agent_id == agent_id)
                             .order_by(AgentCapability.capability_type).offset((page - 1) * 100).limit(100))
@@ -325,7 +350,7 @@ async def list_capabilities(agent_id: UUID, auth: UserAuth, db: Db, page: int = 
 
 
 @router.get("/agents/{agent_id}/executions", response_model=list[AgentExecutionResponse], dependencies=[_read])
-async def executions(agent_id: UUID, auth: UserAuth, db: Db, page: int = Query(1, ge=1)):
+async def executions(agent_id: UUID, auth: UserAuth, db: Db, page: int = Query(1, ge=1)) -> list[dict[str, object]]:
     items = await db.scalars(select(Execution).where(Execution.tenant_id == auth[1].id, Execution.agent_id == agent_id)
                              .order_by(Execution.created_at.desc(), Execution.id).offset((page-1)*50).limit(50))
     return [{"id": row.id, "run_id": row.agent_run_id, "status": row.status, "decision": row.decision,
@@ -333,14 +358,14 @@ async def executions(agent_id: UUID, auth: UserAuth, db: Db, page: int = Query(1
 
 
 @router.get("/agents/{agent_id}/runs", response_model=list[AgentRunResponse], dependencies=[_read])
-async def agent_runs(agent_id: UUID, auth: UserAuth, db: Db, page: int = Query(1, ge=1)):
+async def agent_runs(agent_id: UUID, auth: UserAuth, db: Db, page: int = Query(1, ge=1)) -> list[dict[str, object]]:
     runs = await db.scalars(select(AgentRun).where(AgentRun.tenant_id == auth[1].id, AgentRun.agent_id == agent_id)
                             .order_by(AgentRun.created_at.desc(), AgentRun.id).offset((page-1)*50).limit(50))
     return [_run(row) for row in runs]
 
 
-@router.put("/agents/{parent_id}/delegation-grants/{child_id}", dependencies=[_csrf, _write])
-async def delegation_grant(parent_id: UUID, child_id: UUID, body: Grant, auth: UserAuth, db: Db):
+@router.put("/agents/{parent_id}/delegation-grants/{child_id}", dependencies=[_csrf, _write], response_model=None)
+async def delegation_grant(parent_id: UUID, child_id: UUID, body: Grant, auth: UserAuth, db: Db) -> dict[str, bool]:
     tenant_id = auth[1].id
     await lock_policy_tenant(db, tenant_id)
     ids = set((await db.scalars(select(Agent.id).where(Agent.tenant_id == tenant_id,
@@ -357,12 +382,14 @@ async def delegation_grant(parent_id: UUID, child_id: UUID, body: Grant, auth: U
     return {"enabled": row.enabled}
 
 
-@router.post("/agents/self/heartbeat")
-async def heartbeat(auth: AgentAuth, db: Db):
+@router.post("/agents/self/heartbeat", response_model=None)
+async def heartbeat(auth: AgentAuth, db: Db) -> dict[str, object]:
     if auth[1].delegated_run_id:
         raise HTTPException(403, "Heartbeat requires a direct agent credential")
     await lock_policy_tenant(db, auth[0].tenant_id)
     agent = await db.get(Agent, auth[0].id, populate_existing=True)
+    if agent is None:
+        raise HTTPException(403, "Agent is no longer active")
     try:
         await service.current_key(db, agent.tenant_id, auth[1].id)
         await service.account(db, agent, "heartbeat")
@@ -375,8 +402,8 @@ async def heartbeat(auth: AgentAuth, db: Db):
     return _agent(agent)
 
 
-@router.post("/agents/self/runs", status_code=201)
-async def start_run(body: NewRun, auth: AgentAuth, db: Db):
+@router.post("/agents/self/runs", status_code=201, response_model=None)
+async def start_run(body: NewRun, auth: AgentAuth, db: Db) -> dict[str, object]:
     agent, key, _ = await _access(db, auth, "agents:delegate", None, "start_run")
     try:
         row = await service.new_root(db, agent, key, body.seconds)
@@ -386,8 +413,8 @@ async def start_run(body: NewRun, auth: AgentAuth, db: Db):
     return _run(row)
 
 
-@router.post("/agents/self/runs/{run_id}/delegate", status_code=201)
-async def delegate(run_id: UUID, body: Delegate, auth: AgentAuth, db: Db):
+@router.post("/agents/self/runs/{run_id}/delegate", status_code=201, response_model=None)
+async def delegate(run_id: UUID, body: Delegate, auth: AgentAuth, db: Db) -> dict[str, object]:
     agent, key, _ = await _access(db, auth, "agents:delegate", run_id, "delegate")
     try:
         child = await service.delegate(db, key, run_id, body.child_agent_id, [s.value for s in body.scopes],
@@ -400,8 +427,8 @@ async def delegate(run_id: UUID, body: Delegate, auth: AgentAuth, db: Db):
     return _run(child)
 
 
-@router.post("/agents/self/runs/{run_id}/claim")
-async def claim(run_id: UUID, auth: AgentAuth, db: Db, response: Response):
+@router.post("/agents/self/runs/{run_id}/claim", response_model=None)
+async def claim(run_id: UUID, auth: AgentAuth, db: Db, response: Response) -> dict[str, object]:
     await lock_policy_tenant(db, auth[0].tenant_id)
     try:
         key = await service.current_key(db, auth[0].tenant_id, auth[1].id)
@@ -416,7 +443,7 @@ async def claim(run_id: UUID, auth: AgentAuth, db: Db, response: Response):
     return {**_run(row), "api_key": secret, "message": message}
 
 
-async def _scan(body: Scan, auth: AgentAuth, db: Db, operation: str):
+async def _scan(body: Scan, auth: AgentAuth, db: Db, operation: str) -> dict[str, str | bool]:
     agent, _, _ = await _access(db, auth, "prompts:intercept", body.run_id, operation)
     try:
         blocked, sensitive = service.inspect_text(agent.tenant_id, body.text)
@@ -426,25 +453,25 @@ async def _scan(body: Scan, auth: AgentAuth, db: Db, operation: str):
     return {"decision": "DENY" if blocked else "ALLOW", "sensitive": sensitive}
 
 
-@router.post("/agents/self/scan-input")
-async def scan_input(body: Scan, auth: AgentAuth, db: Db):
+@router.post("/agents/self/scan-input", response_model=None)
+async def scan_input(body: Scan, auth: AgentAuth, db: Db) -> dict[str, str | bool]:
     return await _scan(body, auth, db, "scan_input")
 
 
-@router.post("/agents/self/scan-output")
-async def scan_output(body: Scan, auth: AgentAuth, db: Db):
+@router.post("/agents/self/scan-output", response_model=None)
+async def scan_output(body: Scan, auth: AgentAuth, db: Db) -> dict[str, str | bool]:
     return await _scan(body, auth, db, "scan_output")
 
 
-@router.post("/agents/self/events", status_code=201)
-async def report_event(body: Event, auth: AgentAuth, db: Db):
+@router.post("/agents/self/events", status_code=201, response_model=None)
+async def report_event(body: Event, auth: AgentAuth, db: Db) -> dict[str, bool]:
     agent, _, run = await _access(db, auth, "executions:log", body.run_id, "report_event")
     await service.audit(db, agent, "AGENT_REPORTED_EVENT", kind=body.kind, run_id=str(run.id) if run else None)
     return {"accepted": True}
 
 
 @router.post("/agents/self/generate", response_model=Generation)
-async def generate(body: Chat, auth: AgentAuth, db: Db):
+async def generate(body: Chat, auth: AgentAuth, db: Db) -> Generation:
     if not any(message.role == "user" for message in body.messages):
         raise HTTPException(422, "A user message is required")
     combined = "\n".join(message.content for message in body.messages)
@@ -482,6 +509,7 @@ async def generate(body: Chat, auth: AgentAuth, db: Db):
     await service.audit(db, agent, "MODEL_DISPATCH_AUTHORIZED", profile_id=str(profile.id), policy_version=version, decision="ALLOW",
                         run_id=str(run.id) if run else None)
     await db.commit()
+    result: Generation | None
     try:
         timeout = (service.utc(run.expires_at) - datetime.now(timezone.utc)).total_seconds() if run else None
         if timeout is not None and timeout <= 0:

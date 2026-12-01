@@ -15,6 +15,17 @@ def test_default_development_settings():
     assert "redis://" in s.redis_url
 
 
+def test_worker_settings_accept_bounded_postgres_pool(monkeypatch):
+    monkeypatch.setenv("POSTGRES_POOL_SIZE", "2")
+    monkeypatch.setenv("POSTGRES_MAX_OVERFLOW", "0")
+    settings = Settings(ENVIRONMENT=EnvironmentType.DEVELOPMENT)
+    assert (settings.POSTGRES_POOL_SIZE, settings.POSTGRES_MAX_OVERFLOW) == (2, 0)
+
+    monkeypatch.setenv("POSTGRES_POOL_SIZE", "0")
+    with pytest.raises(ValidationError, match="POSTGRES_POOL_SIZE"):
+        Settings(ENVIRONMENT=EnvironmentType.DEVELOPMENT)
+
+
 def test_production_rejects_insecure_secret_key():
     """Tests Rule R-08 & Fail-Closed: Production rejects default/insecure SECRET_KEY."""
     with pytest.raises(ValidationError) as exc_info:

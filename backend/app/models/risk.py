@@ -1,7 +1,7 @@
 """RiskEvent ORM model — Phase 7."""
 
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import Boolean, Float, Index, String
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -27,9 +27,9 @@ class RiskEvent(Base, UUIDMixin, TimestampMixin, TenantMixin):
     severity: Mapped[str] = mapped_column(String(20), nullable=False)
     decision: Mapped[str] = mapped_column(String(30), nullable=False)
     hard_violation_triggered: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    signal_contributions: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
-    reasons: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
-    detector_availability: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    signal_contributions: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
+    reasons: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    detector_availability: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     policy_version: Mapped[str] = mapped_column(String(80), nullable=False)
-    matched_rules: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
-    matched_policy_ids: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
+    matched_rules: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    matched_policy_ids: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)

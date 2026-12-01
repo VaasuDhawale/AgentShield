@@ -5,7 +5,7 @@ human administrative permissions from machine agent execution capabilities.
 """
 
 from enum import Enum
-from typing import Dict, List, Set
+from typing import Dict, Set
 
 
 class HumanRole(str, Enum):

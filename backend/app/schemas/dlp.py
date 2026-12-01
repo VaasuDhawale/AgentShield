@@ -13,7 +13,6 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-
 # ---------------------------------------------------------------------------
 # Enumerations
 # ---------------------------------------------------------------------------
@@ -25,7 +24,7 @@ class DataClassification(str, Enum):
     INTERNAL = "INTERNAL"
     CONFIDENTIAL = "CONFIDENTIAL"
     RESTRICTED = "RESTRICTED"
-    SECRET = "SECRET"
+    SECRET = "SECRET"  # noqa: S105
 
 
 class DLPAction(str, Enum):
@@ -62,9 +61,9 @@ class DLPEntityType(str, Enum):
     CONNECTION_STRING = "CONNECTION_STRING"
     AUTHORIZATION_HEADER = "AUTHORIZATION_HEADER"
     AWS_ACCESS_KEY = "AWS_ACCESS_KEY"
-    AWS_SECRET_KEY = "AWS_SECRET_KEY"
-    GITHUB_TOKEN = "GITHUB_TOKEN"
-    GENERIC_SECRET = "GENERIC_SECRET"
+    AWS_SECRET_KEY = "AWS_SECRET_KEY"  # noqa: S105
+    GITHUB_TOKEN = "GITHUB_TOKEN"  # noqa: S105
+    GENERIC_SECRET = "GENERIC_SECRET"  # noqa: S105
     # Custom tenant-defined
     CUSTOM_PATTERN = "CUSTOM_PATTERN"
 

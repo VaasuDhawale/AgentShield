@@ -2,8 +2,10 @@
 
 import asyncio
 import uuid
+from typing import Any
 
 from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.database import bind_tenant_context, get_session_factory
 from app.observability.audit import record_audit_evidence
@@ -11,16 +13,16 @@ from app.observability.telemetry import metrics, span, trace_id_ctx
 
 
 class ObservabilityMiddleware:
-    def __init__(self, app) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
-    async def __call__(self, scope, receive, send) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         status = 500
 
-        async def capture(message):
+        async def capture(message: Message) -> None:
             nonlocal status
             if message["type"] == "http.response.start":
                 status = message["status"]
@@ -47,7 +49,7 @@ class ObservabilityMiddleware:
                 finally:
                     trace_id_ctx.reset(token)
 
-    async def _audit(self, state: dict, status: int) -> None:
+    async def _audit(self, state: dict[str, Any], status: int) -> None:
         mechanism = state.get("audit_auth_mechanism")
         identity = state.get("audit_identity")
         if mechanism is None and status not in (401, 403):

@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.observability.contracts import AuditRecord, GENESIS, canonical_json, hash_record, utc
+from app.observability.contracts import GENESIS, AuditRecord, canonical_json, hash_record, utc
 
 
 class Checkpoint(BaseModel):

@@ -59,7 +59,7 @@ def _rsa_key(pem: str) -> rsa.RSAPublicKey:
 
 def _numeric_date(claims: dict[str, Any], name: str) -> float:
     value = claims.get(name)
-    if type(value) not in (int, float) or not math.isfinite(value):
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
         raise JWTValidationError(f"Missing or invalid '{name}' timestamp")
     return float(value)
 

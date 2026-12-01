@@ -1,10 +1,9 @@
 """DLP event and policy ORM models — Phase 6."""
 
 import uuid
-from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
-from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Float, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -39,7 +38,7 @@ class DLPEvent(Base, UUIDMixin, TimestampMixin, TenantMixin):
     recognizer_id: Mapped[str] = mapped_column(String(100), nullable=False)
     start_offset: Mapped[int] = mapped_column(Integer, nullable=False)
     end_offset: Mapped[int] = mapped_column(Integer, nullable=False)
-    event_metadata: Mapped[dict] = mapped_column("metadata", JSONB, default=dict, nullable=False)
+    event_metadata: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, default=dict, nullable=False)
 
 
 class DLPPolicy(Base, UUIDMixin, TimestampMixin, TenantMixin):
@@ -56,6 +55,6 @@ class DLPPolicy(Base, UUIDMixin, TimestampMixin, TenantMixin):
     default_action: Mapped[str] = mapped_column(
         String(30), default="REDACT", nullable=False
     )
-    rules: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    rules: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
     allow_external_detection: Mapped[bool] = mapped_column(default=False, nullable=False)
     buffer_streaming_output: Mapped[bool] = mapped_column(default=True, nullable=False)

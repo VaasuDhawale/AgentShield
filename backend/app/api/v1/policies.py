@@ -16,14 +16,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from app.observability.audit import record_audit_evidence
 
-from app.auth.dependencies import get_current_user_and_tenant, require_permissions, verify_csrf_token
+from app.auth.dependencies import (
+    AuthContext,
+    get_current_user_and_tenant,
+    require_permissions,
+    verify_csrf_token,
+)
 from app.core.database import get_db
 from app.models.policy import Policy, PolicyVersion
+from app.observability.audit import record_audit_evidence
 from app.schemas.dlp import DataClassification
 from app.schemas.risk_policy import (
-    DeclarativePolicyDefinition,
     PolicyActivateRequest,
     PolicyCreateRequest,
     PolicyEvaluationContext,
@@ -43,6 +47,7 @@ from app.security.policies.engine import (
 from app.security.risk.engine import combine_decisions, evaluate_risk
 
 router = APIRouter(prefix="/policies", tags=["Policies"])
+_DEFAULT_ACTIVATION = PolicyActivateRequest()
 _require_publish = require_permissions("policies:publish")
 
 
@@ -76,8 +81,8 @@ def _to_policy_response(policy: Policy, versions: List[PolicyVersion]) -> Policy
 @router.get("", response_model=List[PolicyResponse], summary="List tenant policies")
 async def list_policies(
     status_filter: Optional[str] = Query(default=None, alias="status"),
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("policies:read")),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("policies:read")),
     db: AsyncSession = Depends(get_db),
 ) -> List[PolicyResponse]:
     _user, tenant, _membership = auth
@@ -102,8 +107,8 @@ async def list_policies(
 )
 async def create_or_version_policy(
     request: PolicyCreateRequest,
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("policies:write")),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("policies:write")),
     db: AsyncSession = Depends(get_db),
 ) -> PolicyResponse:
     user, tenant, _membership = auth
@@ -196,9 +201,9 @@ async def create_or_version_policy(
 )
 async def activate_policy(
     policy_id: uuid.UUID,
-    request: PolicyActivateRequest = PolicyActivateRequest(),
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(_require_publish),
+    request: PolicyActivateRequest = _DEFAULT_ACTIVATION,
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(_require_publish),
     db: AsyncSession = Depends(get_db),
 ) -> PolicyVersionResponse:
     user, tenant, _membership = auth
@@ -238,8 +243,8 @@ async def activate_policy(
 )
 async def simulate_policy(
     request: PolicySimulateRequest,
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("policies:read")),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("policies:read")),
     db: AsyncSession = Depends(get_db),
 ) -> PolicySimulateResponse:
     _user, tenant, _membership = auth

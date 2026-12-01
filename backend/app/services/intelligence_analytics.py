@@ -1,15 +1,23 @@
 """Run bounded, tenant-filtered aggregations against persisted security evidence."""
 
+from datetime import datetime
+from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import case, func, or_, select, true
+from sqlalchemy import ColumnElement, Select, SQLColumnExpression, case, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from app.models.dlp import DLPEvent
 from app.models.execution import Approval, Execution, SecurityScan
 from app.models.intelligence import ModelEvaluation
 from app.models.risk import RiskEvent
-from app.schemas.intelligence import CountMetric, ExecutionMetric, IntelligenceMetrics, ModelEvaluationMetric
+from app.schemas.intelligence import (
+    CountMetric,
+    ExecutionMetric,
+    IntelligenceMetrics,
+    ModelEvaluationMetric,
+)
 from app.services.console_metrics import load_console_metrics
 
 _RANK_LIMIT = 20
@@ -29,7 +37,7 @@ def evaluation_metric(row: ModelEvaluation) -> ModelEvaluationMetric:
     )
 
 
-def category_counts(postgres, model, column, filters):
+def category_counts(postgres: bool, model: type[SecurityScan] | type[RiskEvent], column: SQLColumnExpression[Any], filters: tuple[ColumnElement[bool], ...]) -> Select[tuple[Any, int]]:
     entries = (
         func.jsonb_array_elements_text(column).table_valued("value").render_derived()
         if postgres else func.json_each(column).table_valued("value")
@@ -40,7 +48,7 @@ def category_counts(postgres, model, column, filters):
     ).group_by(entries.c.value).order_by(count.desc(), entries.c.value).limit(_RANK_LIMIT)
 
 
-async def _execution_ranks(db, key, filters, ordering):
+async def _execution_ranks(db: AsyncSession, key: SQLColumnExpression[Any], filters: tuple[ColumnElement[bool], ...], ordering: str) -> list[ExecutionMetric]:
     count = func.count(Execution.id)
     blocked = func.count(Execution.id).filter(Execution.status == "BLOCKED")
     risk = func.avg(Execution.risk_score)
@@ -58,9 +66,10 @@ async def load_intelligence_metrics(
     summary = await load_console_metrics(db, tenant_id, hours, read_agents=read_agents, read_approvals=read_approvals)
     postgres = db.get_bind().dialect.name == "postgresql"
 
-    def window(model, timestamp=None):
-        timestamp = model.created_at if timestamp is None else timestamp
-        return (model.tenant_id == tenant_id, timestamp >= summary.start, timestamp < summary.end)
+    def window(model: type[Execution] | type[DLPEvent] | type[SecurityScan] | type[RiskEvent] | type[Approval] | type[ModelEvaluation], timestamp: SQLColumnExpression[Any] | None=None) -> tuple[ColumnElement[bool], ...]:
+        created_at = cast(InstrumentedAttribute[datetime], model.created_at) if timestamp is None else timestamp
+        tenant_column = cast(InstrumentedAttribute[UUID], model.tenant_id)
+        return tenant_column == tenant_id, created_at >= summary.start, created_at < summary.end
 
     execution_window = window(Execution)
     allowed, redacted = (await db.execute(select(
@@ -77,7 +86,7 @@ async def load_intelligence_metrics(
         (Execution.risk_score < 25, "0–<25"), (Execution.risk_score < 50, "25–<50"),
         (Execution.risk_score < 75, "50–<75"), else_="75–100",
     )
-    risk_rows = dict((await db.execute(select(bucket, func.count()).where(*execution_window).group_by(bucket))).all())
+    risk_rows = dict((await db.execute(select(bucket, func.count()).where(*execution_window).group_by(bucket))).tuples().all())
     categories = (await db.execute(category_counts(
         postgres, SecurityScan, SecurityScan.threat_categories, window(SecurityScan),
     ))).all()
@@ -107,7 +116,7 @@ async def load_intelligence_metrics(
     ).limit(_RANK_LIMIT))).all()
     return IntelligenceMetrics(
         **summary.model_dump(),
-        allowed_executions=allowed, redacted_executions=redacted, redacted_dlp_scans=redacted_dlp_scans,
+        allowed_executions=allowed, redacted_executions=redacted, redacted_dlp_scans=redacted_dlp_scans or 0,
         threat_categories=[CountMetric(key=key, count=count) for key, count in categories],
         risk_distribution=[CountMetric(key=key, count=risk_rows.get(key, 0))
                            for key in ("0–<25", "25–<50", "50–<75", "75–100")],

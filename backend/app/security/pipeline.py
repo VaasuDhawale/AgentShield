@@ -41,7 +41,7 @@ from app.schemas.security import (
 from app.security import ml_classifier as _ml
 from app.security.injection.chunker import chunk_text
 from app.security.injection.normalizer import normalize_and_extract
-from app.security.injection.rules import run_deterministic_rules
+from app.security.injection.rules import RuleFinding, run_deterministic_rules
 from app.security.jailbreak.detector import detect_jailbreak_and_extraction
 
 logger = logging.getLogger(__name__)
@@ -109,7 +109,7 @@ async def run_detection_pipeline(
                     chunk_index=None,
                 )
             ],
-            model_version=_ml.classifier_status().get("model_version", "unavailable"),
+            model_version=_ml.classifier_status()["model_version"],
             processing_time_ms=(time.perf_counter() - t_start) * 1000.0,
             chunks_analyzed=0,
             input_sha256="",
@@ -166,9 +166,9 @@ async def _pipeline(
     # Stages 4-6: Per-chunk analysis
     # ------------------------------------------------------------------ #
     all_evidence: List[EvidenceItem] = []
-    all_categories: set = set()
+    all_categories: set[ThreatCategory] = set()
     max_ml_injection_score: float = 0.0
-    ml_scores_per_chunk: List[Dict[str, float]] = []
+    ml_scores_per_chunk: List[Dict[str, float | str]] = []
     ml_error_occurred = settings.ML_CLASSIFIER_ENABLED and not _ml._state.ml_available
     ml_was_attempted = False
 
@@ -254,7 +254,7 @@ async def _pipeline(
                     all_categories.add(ThreatCategory(f["category"]))
                 except ValueError:
                     pass
-                f_copy = dict(f)
+                f_copy = f.copy()
                 f_copy["description"] = f"[EXTRACTED PAYLOAD] {f['description']}"
                 all_evidence.append(_finding_to_evidence(f_copy, sub_idx))
 
@@ -264,7 +264,7 @@ async def _pipeline(
                     all_categories.add(ThreatCategory(f["category"]))
                 except ValueError:
                     pass
-                f_copy = dict(f)
+                f_copy = f.copy()
                 f_copy["description"] = f"[EXTRACTED PAYLOAD] {f['description']}"
                 all_evidence.append(_finding_to_evidence(f_copy, sub_idx))
 
@@ -285,7 +285,7 @@ async def _pipeline(
     # ------------------------------------------------------------------ #
     # Stage 8: Deduplicate evidence (by rule_id + chunk_index)
     # ------------------------------------------------------------------ #
-    seen: set = set()
+    seen: set[tuple[str, int | None]] = set()
     deduped_evidence: List[EvidenceItem] = []
     for ev in all_evidence:
         key = (ev.rule_id, ev.chunk_index)
@@ -340,7 +340,7 @@ async def _pipeline(
 # ---------------------------------------------------------------------------
 
 
-def _finding_to_evidence(finding: dict, chunk_index: int) -> EvidenceItem:
+def _finding_to_evidence(finding: RuleFinding, chunk_index: int) -> EvidenceItem:
     """Convert a rule-engine finding dict to an EvidenceItem."""
     sev_map = {
         "CRITICAL": ScanSeverity.CRITICAL,
@@ -370,7 +370,7 @@ def _score_to_severity(score: float) -> ScanSeverity:
 
 def _determine_severity(
     ml_score: float,
-    categories: set,
+    categories: set[ThreatCategory],
     evidence: List[EvidenceItem],
 ) -> ScanSeverity:
     """Derive overall severity from ML scores and detected categories."""
@@ -402,7 +402,7 @@ def _determine_severity(
 
 
 def _determine_disposition(
-    categories: set,
+    categories: set[ThreatCategory],
     evidence: List[EvidenceItem],
     ml_error: bool,
     ml_attempted: bool,

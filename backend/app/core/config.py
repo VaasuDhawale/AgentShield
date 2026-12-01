@@ -7,11 +7,17 @@ from enum import Enum
 from pathlib import Path
 from secrets import token_hex
 from ssl import SSLContext, create_default_context
-from typing import List, Optional
+from typing import Any, List, Optional
 from urllib.parse import quote, urlsplit
 from uuid import UUID
+
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    InitSettingsSource,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from app.schemas.risk_policy import RiskThresholds, RiskWeights
 
@@ -63,7 +69,7 @@ class Settings(BaseSettings):
     POSTGRES_DB: str = Field(default="agentshield")
     POSTGRES_USER: str = Field(default="agentshield_app")
     POSTGRES_PASSWORD: str = ""
-    POSTGRES_POOL_SIZE: int = Field(default=20, ge=5, le=100)
+    POSTGRES_POOL_SIZE: int = Field(default=20, ge=1, le=100)
     POSTGRES_MAX_OVERFLOW: int = Field(default=10, ge=0, le=50)
     POSTGRES_POOL_TIMEOUT: int = Field(default=30, ge=5, le=120)
     POSTGRES_ECHO: bool = Field(default=False)
@@ -181,8 +187,8 @@ class Settings(BaseSettings):
         return upper_v
 
     @classmethod
-    def settings_customise_sources(cls, settings_cls, init_settings, env_settings,
-                                   dotenv_settings, file_secret_settings):
+    def settings_customise_sources(cls, settings_cls: type[BaseSettings], init_settings: PydanticBaseSettingsSource, env_settings: PydanticBaseSettingsSource,
+                                   dotenv_settings: PydanticBaseSettingsSource, file_secret_settings: PydanticBaseSettingsSource) -> tuple[PydanticBaseSettingsSource, ...]:
         def mounted_secrets() -> dict[str, str]:
             config = init_settings(), env_settings(), dotenv_settings()
             directory = next((source["SECRETS_DIRECTORY"] for source in config if source.get("SECRETS_DIRECTORY")), None)
@@ -202,7 +208,14 @@ class Settings(BaseSettings):
                     )
             return values
 
-        return init_settings, env_settings, mounted_secrets, dotenv_settings, file_secret_settings
+        class MountedSecretsSource(InitSettingsSource):
+            def __call__(self) -> dict[str, Any]:
+                return mounted_secrets()
+
+        return (
+            init_settings, env_settings, MountedSecretsSource(settings_cls, init_kwargs={}),
+            dotenv_settings, file_secret_settings,
+        )
 
     @property
     def async_database_url(self) -> str:

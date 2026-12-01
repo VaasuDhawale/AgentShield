@@ -1,14 +1,15 @@
 """API v1 master router mounting all versioned feature routes."""
 
 from fastapi import APIRouter
+
 from app.api.v1.agent_credentials import router as agent_credentials_router
 from app.api.v1.agents import router as agents_router
 from app.api.v1.approvals import router as approvals_router
-from app.api.v1.console import router as console_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.console import router as console_router
 from app.api.v1.dlp import router as dlp_router
-from app.api.v1.executions import router as executions_router
 from app.api.v1.events import router as events_router
+from app.api.v1.executions import router as executions_router
 from app.api.v1.intelligence import router as intelligence_router
 from app.api.v1.mcp import router as mcp_router
 from app.api.v1.policies import router as policies_router

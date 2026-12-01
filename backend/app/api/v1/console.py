@@ -1,14 +1,20 @@
 """Tenant-scoped overview metrics and incident case management."""
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import get_current_user_and_tenant, require_permissions, verify_csrf_token
+from app.auth.dependencies import (
+    AuthContext,
+    get_current_user_and_tenant,
+    require_permissions,
+    verify_csrf_token,
+)
 from app.auth.roles import get_permissions_for_role
 from app.core.database import get_db
 from app.models.agent import Agent
@@ -16,10 +22,26 @@ from app.models.audit import AuditLog, Incident
 from app.models.intelligence import IncidentEntry
 from app.models.tenant import Membership, Role, User
 from app.observability.audit import record_audit_evidence
-from app.schemas.console import ConsoleMetrics, IncidentCreate, IncidentPage, IncidentPriority, IncidentResponse, IncidentSeverity, IncidentStatus, IncidentUpdate
+from app.observability.contracts import AuditRecord
+from app.schemas.console import (
+    ConsoleMetrics,
+    IncidentCreate,
+    IncidentPage,
+    IncidentPriority,
+    IncidentResponse,
+    IncidentSeverity,
+    IncidentStatus,
+    IncidentUpdate,
+)
 from app.schemas.intelligence import (
-    EmergencySuspension, IncidentEntryView, IncidentEvidenceCreate, IncidentEvidenceItem, IncidentEvidenceReport,
-    IncidentNoteCreate, IncidentTimeline, ReportFormat,
+    EmergencySuspension,
+    IncidentEntryView,
+    IncidentEvidenceCreate,
+    IncidentEvidenceItem,
+    IncidentEvidenceReport,
+    IncidentNoteCreate,
+    IncidentTimeline,
+    ReportFormat,
 )
 from app.security.policies.engine import lock_policy_tenant
 from app.services.console_metrics import load_console_metrics
@@ -27,7 +49,7 @@ from app.services.report_exports import report_content, report_response
 from app.services.security_alerts import POLICY_VIOLATION_EVENTS
 
 router = APIRouter(tags=["Console"])
-Auth = Annotated[tuple, Depends(get_current_user_and_tenant)]
+Auth = Annotated[AuthContext, Depends(get_current_user_and_tenant)]
 Db = Annotated[AsyncSession, Depends(get_db)]
 _read = Depends(require_permissions("incidents:read"))
 _write = Depends(require_permissions("incidents:write"))
@@ -57,13 +79,13 @@ async def _audit_event(db: Db, tenant_id: UUID, event_id: UUID) -> AuditLog:
     return row
 
 
-def _entry(row, user, kind, *, evidence_id=None, details=None, note=None):
+def _entry(row: Incident, user: User, kind: str, *, evidence_id: UUID | None = None, details: Mapping[str, object] | None = None, note: str | None = None) -> IncidentEntry:
     row.updated_at = datetime.now(timezone.utc)
     return IncidentEntry(tenant_id=row.tenant_id, incident_id=row.id, actor_id=user.id, kind=kind,
-                         evidence_id=evidence_id, details=details or {}, note=note)
+                         evidence_id=evidence_id, details=dict(details or {}), note=note)
 
 
-async def _record_incident(db, row, user, action, *, metadata, agent_id=None):
+async def _record_incident(db: AsyncSession, row: Incident, user: User, action: str, *, metadata: dict[str, object], agent_id: UUID | None=None) -> AuditRecord:
     return await record_audit_evidence(
         db, tenant_id=row.tenant_id, actor_id=str(user.id), actor_type="USER", action=action,
         target_resource=f"incident:{row.id}", severity=row.severity, payload=metadata, agent_id=agent_id,
@@ -252,7 +274,7 @@ async def export_incident(incident_id: UUID, format: ReportFormat, auth: Auth, d
         event_severity=event.severity if event else None, event_hash=event.record_signature if event else None,
     ) for entry, event in records[:100]]
     payload = IncidentEvidenceReport(
-        incident_id=row.id, status=row.status, severity=row.severity, priority=row.priority,
+        incident_id=row.id, status=cast(IncidentStatus, row.status), severity=cast(IncidentSeverity, row.severity), priority=cast(IncidentPriority, row.priority),
         truncated=len(records) > 100, entries=exported,
     ).model_dump(mode="json")
     columns = ("entry_id", "type", "timestamp", "event_id", "event_type", "event_severity", "event_hash")

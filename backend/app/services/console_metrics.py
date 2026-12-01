@@ -1,6 +1,7 @@
 """Aggregate persisted tenant executions and security evidence over bounded periods."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from typing import cast
 from uuid import UUID
 
 from sqlalchemy import case, func, select
@@ -9,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.agent import Agent
 from app.models.audit import AuditLog
 from app.models.execution import Approval, Execution, SecurityScan
+from app.observability.contracts import Severity
 from app.schemas.console import ConsoleMetrics, DetectionDay
+from app.schemas.risk_policy import EnforcementDecision
 
 
 async def load_console_metrics(
@@ -22,8 +25,8 @@ async def load_console_metrics(
         func.count(Execution.id), func.sum(case((Execution.status == "BLOCKED", 1), else_=0)),
         func.avg(Execution.risk_score), func.count(func.distinct(Execution.policy_version)),
     ).where(*execution_window))).one()
-    decisions = dict((await db.execute(select(Execution.decision, func.count()).where(*execution_window)
-                                        .group_by(Execution.decision))).tuples().all())
+    decisions = {EnforcementDecision(key): count for key, count in (await db.execute(select(Execution.decision, func.count()).where(*execution_window)
+                                        .group_by(Execution.decision))).tuples().all()}
 
     timestamp = AuditLog.created_at
     day = func.date(func.timezone("UTC", timestamp)) if db.get_bind().dialect.name == "postgresql" else func.date(timestamp)
@@ -31,12 +34,13 @@ async def load_console_metrics(
         AuditLog.tenant_id == tenant_id, AuditLog.sequence.is_not(None),
         timestamp >= start, timestamp < end, AuditLog.action.startswith("SECURITY_DETECTION", autoescape=True),
     ).group_by(day, AuditLog.severity, AuditLog.action))).all()
-    dates = {}
-    severities = {}
-    sources = {}
+    dates: dict[date, int] = {}
+    severities: dict[Severity, int] = {}
+    sources: dict[str, int] = {}
     for day_value, severity, source, count in threat_rows:
         dates[day_value] = dates.get(day_value, 0) + count
-        severities[severity] = severities.get(severity, 0) + count
+        known_severity = cast(Severity, severity)
+        severities[known_severity] = severities.get(known_severity, 0) + count
         sources[source] = sources.get(source, 0) + count
 
     agents = None

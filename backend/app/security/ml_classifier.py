@@ -10,8 +10,19 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
 
 from app.core.config import settings
+
+if TYPE_CHECKING:
+    from onnxruntime import InferenceSession
+    from tokenizers import Tokenizer
+
+
+class ClassifierStatus(TypedDict):
+    ml_available: bool
+    model_version: str
+
 
 _MAX_TOKENS = 512
 _FILES = {"model.onnx": 768 * 1024 * 1024, "tokenizer.json": 16 * 1024 * 1024}
@@ -31,8 +42,8 @@ class ClassifierResult:
 class ClassifierState:
     ml_available: bool = False
     model_version: str = "unavailable"
-    session: object | None = None
-    tokenizer: object | None = None
+    session: InferenceSession | None = None
+    tokenizer: Tokenizer | None = None
     slots: asyncio.BoundedSemaphore | None = None
 
 
@@ -51,7 +62,7 @@ def initialize_classifier() -> None:
     """Load exact local bytes once during startup when the classifier is enabled."""
     revision = settings.ML_CLASSIFIER_REVISION
     manifest = settings.ML_CLASSIFIER_FILE_SHA256
-    if not re.fullmatch(r"[0-9a-f]{40}", revision or "") or set(manifest) != set(_FILES) or any(
+    if revision is None or not re.fullmatch(r"[0-9a-f]{40}", revision) or set(manifest) != set(_FILES) or any(
         not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in manifest.values()
     ):
         raise ValueError("Classifier requires an immutable revision and a complete SHA-256 manifest")
@@ -69,7 +80,7 @@ def initialize_classifier() -> None:
     session = ort.InferenceSession(model, sess_options=options, providers=["CPUExecutionProvider"])
     tokenizer = Tokenizer.from_str(tokenizer_data.decode("utf-8"))
     tokenizer.enable_truncation(max_length=_MAX_TOKENS)
-    tokenizer.enable_padding(pad_id=0, pad_token="[PAD]", length=_MAX_TOKENS)
+    tokenizer.enable_padding(pad_id=0, pad_token="[PAD]", length=_MAX_TOKENS)  # noqa: S106
 
     _state.session = session
     _state.tokenizer = tokenizer
@@ -126,5 +137,5 @@ def _run_inference(text: str) -> ClassifierResult:
                             max(safe, injection), _state.model_version, (time.perf_counter() - start) * 1000)
 
 
-def classifier_status() -> dict[str, str | bool]:
+def classifier_status() -> ClassifierStatus:
     return {"ml_available": _state.ml_available, "model_version": _state.model_version}

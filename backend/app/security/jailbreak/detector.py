@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass
 from typing import List, Pattern
 
+from app.security.injection.rules import RuleFinding
+
 
 @dataclass(frozen=True)
 class JailbreakRule:
@@ -119,13 +121,13 @@ JAILBREAK_RULES: List[JailbreakRule] = [
 def detect_jailbreak_and_extraction(
     text: str,
     chunk_index: int = 0,
-) -> list[dict[str, str | int]]:
+) -> list[RuleFinding]:
     """Scan normalized text for jailbreak, role impersonation, and system prompt extraction.
 
     Returns a list of finding dicts with keys:
         rule_id, category, description, severity, matched_fragment, chunk_index
     """
-    findings: list[dict[str, str | int]] = []
+    findings: list[RuleFinding] = []
     for rule in JAILBREAK_RULES:
         for match in rule.pattern.finditer(text):
             fragment = match.group(0)

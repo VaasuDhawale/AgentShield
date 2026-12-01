@@ -13,7 +13,12 @@ import re
 import time
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
-from app.auth.crypto import decrypt_integration_credential, encrypt_integration_credential, generate_secure_token
+
+from app.auth.crypto import (
+    decrypt_integration_credential,
+    encrypt_integration_credential,
+    generate_secure_token,
+)
 from app.core.config import settings
 from app.core.exceptions import AgentShieldError
 from app.core.logging import logger
@@ -116,7 +121,7 @@ class SessionStore:
                     data_dict = json.loads(decrypt_integration_credential(
                         val, associated_data=self._redis_key(session_id).encode(),
                     ))
-                    if data_dict["session_id"] != session_id:
+                    if not isinstance(data_dict, dict) or data_dict.get("session_id") != session_id:
                         return None
                 elif authoritative:
                     return None

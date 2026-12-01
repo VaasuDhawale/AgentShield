@@ -1,18 +1,22 @@
 """Agent budgets, current authority, and tenant-scoped delegation leases."""
 
 from datetime import datetime, timedelta, timezone
-from uuid import UUID, uuid4
 from urllib.parse import unquote
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.crypto import decrypt_integration_credential, encrypt_integration_credential, generate_agent_key_pair
+from app.auth.crypto import (
+    decrypt_integration_credential,
+    encrypt_integration_credential,
+    generate_agent_key_pair,
+)
 from app.core.config import settings
 from app.models.agent import Agent, AgentCapability, AgentCredential
 from app.models.agent_runtime import AgentRun, AgentUsage, DelegationGrant
+from app.observability.audit import record_audit_evidence
 from app.schemas.dlp import DLPAction, DLPScanStatus
-from app.security.approvals.service import record_audit_evidence
 from app.security.dlp.engine import run_dlp_scan
 from app.security.dlp.policies import get_default_policy_rules
 from app.security.injection.normalizer import normalize_and_extract
@@ -69,7 +73,7 @@ async def get_run(db: AsyncSession, tenant_id: UUID, run_id: UUID) -> AgentRun:
     return run
 
 
-async def _grant(db, tenant_id, parent_id, child_id) -> DelegationGrant:
+async def _grant(db: AsyncSession, tenant_id: UUID, parent_id: UUID, child_id: UUID) -> DelegationGrant:
     grant = await db.scalar(select(DelegationGrant).where(
         DelegationGrant.tenant_id == tenant_id, DelegationGrant.parent_agent_id == parent_id,
         DelegationGrant.child_agent_id == child_id, DelegationGrant.enabled.is_(True),
@@ -159,7 +163,7 @@ def inspect_text(tenant_id: UUID, text: str) -> tuple[bool, bool]:
     return blocked, sensitive
 
 
-async def new_root(db, agent, credential, seconds) -> AgentRun:
+async def new_root(db: AsyncSession, agent: Agent, credential: AgentCredential, seconds: int) -> AgentRun:
     if credential.delegated_run_id or "agents:delegate" not in credential.scopes:
         raise PermissionError("Creating a root run requires a direct delegation credential")
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=min(seconds, settings.AGENT_MAX_RUN_SECONDS))
@@ -176,8 +180,10 @@ def _message_context(tenant_id: UUID, run_id: UUID) -> bytes:
     return f"agentshield:message:{tenant_id}:{run_id}".encode()
 
 
-async def delegate(db, credential, parent_id, child_id, scopes, requested_capabilities, message, seconds) -> AgentRun:
+async def delegate(db: AsyncSession, credential: AgentCredential, parent_id: UUID, child_id: UUID, scopes: list[str], requested_capabilities: list[str], message: str, seconds: int) -> AgentRun:
     parent = await authorize_run(db, credential, parent_id, "agents:delegate")
+    if parent is None:
+        raise PermissionError("An active parent run is required")
     chain = await lineage(db, parent)
     if child_id in {run.agent_id for run in chain} or len(chain) > settings.AGENT_MAX_DELEGATION_DEPTH:
         raise PermissionError("Delegation loop or depth limit reached")
@@ -201,13 +207,15 @@ async def delegate(db, credential, parent_id, child_id, scopes, requested_capabi
     return run
 
 
-async def claim(db, credential, run_id) -> tuple[str, str, AgentRun]:
+async def claim(db: AsyncSession, credential: AgentCredential, run_id: UUID) -> tuple[str, str, AgentRun]:
     run = await get_run(db, credential.tenant_id, run_id)
     if credential.delegated_run_id or run.agent_id != credential.agent_id or run.parent_run_id is None:
         raise PermissionError("The credential is not the intended recipient")
     if run.claim_credential_id is not None or not set(run.scopes).issubset(credential.scopes):
         raise PermissionError("Delegation is already claimed or exceeds recipient authority")
     await lineage(db, run)
+    if run.sealed_message is None:
+        raise PermissionError("Delegated message is unavailable")
     message = decrypt_integration_credential(run.sealed_message, associated_data=_message_context(run.tenant_id, run.id))
     if any(inspect_text(run.tenant_id, message)):
         raise PermissionError("Inter-agent inspection withheld the message")
@@ -218,6 +226,6 @@ async def claim(db, credential, run_id) -> tuple[str, str, AgentRun]:
     return key, message, run
 
 
-async def audit(db, agent, action, **details):
+async def audit(db: AsyncSession, agent: Agent, action: str, **details: object) -> None:
     await record_audit_evidence(db, tenant_id=agent.tenant_id, actor_id=str(agent.id), actor_type="AGENT",
                                 action=action, target_resource=f"agent:{agent.id}", payload=details)

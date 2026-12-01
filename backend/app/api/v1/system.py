@@ -1,11 +1,13 @@
 """System status endpoints."""
 
 from datetime import datetime, timezone
+
 from fastapi import APIRouter
+
 from app.core.config import settings
 from app.core.database import check_db_health
-from app.security.ml_classifier import classifier_status
 from app.schemas.health import SystemStatusResponse
+from app.security.ml_classifier import classifier_status
 
 router = APIRouter(prefix="/system", tags=["System"])
 

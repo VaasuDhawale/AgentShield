@@ -6,7 +6,7 @@ import asyncio
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 import httpcore
@@ -58,8 +58,8 @@ class LLMProvider(Protocol):
 class ProviderAdapter(Protocol):
     def path(self, model: str) -> str: ...
     def headers(self, key: str | None) -> dict[str, str]: ...
-    def body(self, model: str, messages: list[Message], max_tokens: int) -> dict: ...
-    def parse(self, body: dict) -> Generation: ...
+    def body(self, model: str, messages: list[Message], max_tokens: int) -> dict[str, Any]: ...
+    def parse(self, body: dict[str, Any]) -> Generation: ...
 
 
 def _bearer(key: str | None) -> dict[str, str]:
@@ -67,17 +67,17 @@ def _bearer(key: str | None) -> dict[str, str]:
 
 
 class OllamaAdapter:
-    def path(self, model):
+    def path(self, model: str) -> str:
         return "/api/chat"
 
-    def headers(self, key):
+    def headers(self, key: str | None) -> dict[str, str]:
         return {}
 
-    def body(self, model, messages, max_tokens):
+    def body(self, model: str, messages: list[Message], max_tokens: int) -> dict[str, Any]:
         return {"model": model, "messages": [m.model_dump() for m in messages], "stream": False,
                 "options": {"num_predict": max_tokens}}
 
-    def parse(self, body):
+    def parse(self, body: dict[str, Any]) -> Generation:
         if body.get("done") is not True or body["message"].get("tool_calls"):
             raise ValueError("Ollama did not return a final text response")
         return Generation(text=body["message"]["content"], input_tokens=body["prompt_eval_count"],
@@ -87,17 +87,17 @@ class OllamaAdapter:
 class OpenAICompatibleAdapter:
     budget_field = "max_tokens"
 
-    def path(self, model):
+    def path(self, model: str) -> str:
         return "/v1/chat/completions"
 
-    def headers(self, key):
+    def headers(self, key: str | None) -> dict[str, str]:
         return _bearer(key)
 
-    def body(self, model, messages, max_tokens):
+    def body(self, model: str, messages: list[Message], max_tokens: int) -> dict[str, Any]:
         return {"model": model, "messages": [m.model_dump() for m in messages],
                 self.budget_field: max_tokens, "stream": False}
 
-    def parse(self, body):
+    def parse(self, body: dict[str, Any]) -> Generation:
         choice, = body["choices"]
         if choice["message"].get("tool_calls") or choice.get("finish_reason") not in ("stop", "length"):
             raise ValueError("Provider did not return a final text response")
@@ -115,13 +115,13 @@ def _system_text(messages: list[Message]) -> str:
 
 
 class GeminiAdapter:
-    def path(self, model):
+    def path(self, model: str) -> str:
         return f"/v1beta/models/{model}:generateContent"
 
-    def headers(self, key):
+    def headers(self, key: str | None) -> dict[str, str]:
         return {"x-goog-api-key": key} if key else {}
 
-    def body(self, model, messages, max_tokens):
+    def body(self, model: str, messages: list[Message], max_tokens: int) -> dict[str, Any]:
         payload = {"contents": [{"role": "model" if m.role == "assistant" else "user",
                                 "parts": [{"text": m.content}]} for m in messages if m.role != "system"],
                    "generationConfig": {"maxOutputTokens": max_tokens, "candidateCount": 1}}
@@ -129,7 +129,7 @@ class GeminiAdapter:
             payload["systemInstruction"] = {"parts": [{"text": system}]}
         return payload
 
-    def parse(self, body):
+    def parse(self, body: dict[str, Any]) -> Generation:
         candidate, = body["candidates"]
         if candidate.get("finishReason") not in ("STOP", "MAX_TOKENS"):
             raise ValueError("Gemini withheld its text response")
@@ -143,20 +143,20 @@ class GeminiAdapter:
 
 
 class AnthropicAdapter:
-    def path(self, model):
+    def path(self, model: str) -> str:
         return "/v1/messages"
 
-    def headers(self, key):
+    def headers(self, key: str | None) -> dict[str, str]:
         return {"anthropic-version": "2023-06-01", **({"x-api-key": key} if key else {})}
 
-    def body(self, model, messages, max_tokens):
+    def body(self, model: str, messages: list[Message], max_tokens: int) -> dict[str, Any]:
         payload = {"model": model, "messages": [m.model_dump() for m in messages if m.role != "system"],
                    "max_tokens": max_tokens, "stream": False}
         if system := _system_text(messages):
             payload["system"] = system
         return payload
 
-    def parse(self, body):
+    def parse(self, body: dict[str, Any]) -> Generation:
         if body.get("stop_reason") not in ("end_turn", "max_tokens", "stop_sequence"):
             raise ValueError("Anthropic did not return a final text response")
         parts = body["content"]
@@ -225,7 +225,7 @@ class HTTPProvider:
                 AttributeError, OSError, RecursionError):
             raise GenerationError("Model request failed or returned an unsupported response") from None
 
-    async def _send(self, kind: ProviderKind, endpoint: str, body: dict, headers: dict[str, str], *,
+    async def _send(self, kind: ProviderKind, endpoint: str, body: dict[str, Any], headers: dict[str, str], *,
                     deadline: float) -> httpx.Response:
         try:
             async with asyncio.timeout_at(deadline):

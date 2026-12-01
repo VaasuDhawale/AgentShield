@@ -1,11 +1,13 @@
 """Tenant-owned investigation, alert and measurement records."""
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint, event
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Mapped, Mapper, mapped_column
 
 from app.models.base import Base, TenantMixin, TimestampMixin, UUIDMixin
 
@@ -22,7 +24,7 @@ class IncidentEntry(Base, UUIDMixin, TenantMixin, TimestampMixin):
     kind: Mapped[str] = mapped_column(String(30))
     note: Mapped[str | None] = mapped_column(Text)
     evidence_id: Mapped[UUID | None] = mapped_column(ForeignKey("audit_logs.id", ondelete="RESTRICT"))
-    details: Mapped[dict] = mapped_column(JSONB, default=dict)
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
 
 
 class AlertSetting(Base, TenantMixin):
@@ -65,7 +67,7 @@ class BehaviorBaseline(Base, UUIDMixin, TenantMixin, TimestampMixin):
     start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     execution_count: Mapped[int]
-    statistics: Mapped[dict] = mapped_column(JSONB)
+    statistics: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
 
 class BehaviorAssessment(Base, UUIDMixin, TenantMixin, TimestampMixin):
@@ -77,7 +79,7 @@ class BehaviorAssessment(Base, UUIDMixin, TenantMixin, TimestampMixin):
     baseline_id: Mapped[UUID] = mapped_column(ForeignKey("behavior_baselines.id", ondelete="RESTRICT"))
     start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    observations: Mapped[list] = mapped_column(JSONB)
+    observations: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
 
 
 class ModelEvaluation(Base, UUIDMixin, TenantMixin, TimestampMixin):
@@ -95,7 +97,7 @@ class ModelEvaluation(Base, UUIDMixin, TenantMixin, TimestampMixin):
     false_negative: Mapped[int]
 
 
-def _reject_mutation(mapper, connection, target) -> None:
+def _reject_mutation(mapper: Mapper[object], connection: Connection, target: object) -> None:
     raise ValueError("Investigation and measurement evidence is append-only")
 
 

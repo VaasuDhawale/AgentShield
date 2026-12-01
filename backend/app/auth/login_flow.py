@@ -4,7 +4,11 @@ from time import monotonic
 
 from pydantic import BaseModel
 
-from app.auth.crypto import decrypt_integration_credential, encrypt_integration_credential, generate_secure_token
+from app.auth.crypto import (
+    decrypt_integration_credential,
+    encrypt_integration_credential,
+    generate_secure_token,
+)
 from app.core.config import settings
 from app.core.exceptions import AgentShieldError
 from app.core.redis import get_redis_client

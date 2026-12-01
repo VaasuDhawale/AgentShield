@@ -1,9 +1,11 @@
 """Roles and Permissions API Routes."""
 
 from typing import List
+
 from fastapi import APIRouter, Depends
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.auth.dependencies import get_current_tenant, require_permissions
 from app.auth.roles import PermissionCode, get_permissions_for_role
 from app.core.database import get_db

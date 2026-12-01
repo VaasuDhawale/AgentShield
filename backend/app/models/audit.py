@@ -2,10 +2,24 @@
 
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
-from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event
+from typing import Any, Optional
+
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    event,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Mapped, Mapper, mapped_column
+
 from app.models.base import Base, TenantMixin, TimestampMixin, UUIDMixin
 
 
@@ -17,7 +31,7 @@ class _AuditColumns:
     risk_score: Mapped[Optional[float]] = mapped_column(Float)
     decision: Mapped[Optional[str]] = mapped_column(String(24))
     policy_version: Mapped[Optional[str]] = mapped_column(String(80))
-    sanitized_metadata: Mapped[Optional[dict]] = mapped_column(JSONB)
+    sanitized_metadata: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB)
     actor_id: Mapped[str] = mapped_column(String(100), nullable=False)  # User UUID or Agent UUID
     actor_type: Mapped[str] = mapped_column(String(30), nullable=False)  # USER, AGENT, SYSTEM
     action: Mapped[str] = mapped_column(String(100), nullable=False)  # TOOL_CALL_APPROVED, POLICY_CREATED, etc.
@@ -60,7 +74,7 @@ class SystemAuditLog(Base, _AuditColumns, UUIDMixin):
 @event.listens_for(SystemAuditLog, "before_delete")
 @event.listens_for(AuditLog, "before_update")
 @event.listens_for(AuditLog, "before_delete")
-def reject_audit_mutation(mapper, connection, target) -> None:
+def reject_audit_mutation(mapper: Mapper[object], connection: Connection, target: object) -> None:
     raise ValueError("Audit evidence is append-only")
 
 
@@ -115,7 +129,7 @@ class OutboxEvent(Base, UUIDMixin, TenantMixin):
     aggregate_type: Mapped[str] = mapped_column(String(50), nullable=False)  # EXECUTION, THREAT, APPROVAL
     aggregate_id: Mapped[str] = mapped_column(String(100), nullable=False)
     event_type: Mapped[str] = mapped_column(String(80), nullable=False)
-    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="PENDING", nullable=False)  # PENDING, PROCESSED, FAILED
     retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     scheduled_at: Mapped[datetime] = mapped_column(

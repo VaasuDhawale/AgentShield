@@ -10,9 +10,10 @@ Detects:
 """
 
 import base64
+import binascii
 import re
 import unicodedata
-from typing import Dict, List
+from typing import List, TypedDict
 
 MAX_INPUT_CHARS = 200_000
 MAX_DECODED_BLOCKS = 5
@@ -37,7 +38,13 @@ BIDI_OVERRIDE_CHARS = {
 BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])")
 
 
-def normalize_and_extract(raw_text: str) -> Dict:
+class NormalizedInput(TypedDict):
+    normalized_text: str
+    extracted_texts: list[str]
+    flags: list[str]
+
+
+def normalize_and_extract(raw_text: str) -> NormalizedInput:
     """Validate, normalize Unicode (NFKC), strip zero-width/bidi chars, extract Base64 payloads.
 
     Returns a dict with keys:
@@ -83,13 +90,13 @@ def normalize_and_extract(raw_text: str) -> Dict:
             if len(decoded_bytes) > MAX_DECODED_BYTES_PER_BLOCK:
                 continue
             decoded_str = decoded_bytes.decode("utf-8")
-            # Only inspect if mostly printable text
-            printable_ratio = sum(1 for c in decoded_str if c.isprintable() or c.isspace()) / max(1, len(decoded_str))
-            if printable_ratio >= 0.85 and len(decoded_str.strip()) >= 8:
-                extracted_texts.append(unicodedata.normalize("NFKC", decoded_str))
-                flags.append(f"base64_decoded_payload_at_pos_{match.start()}")
-        except Exception:
-            continue
+        except (binascii.Error, UnicodeDecodeError):
+            decoded_str = ""
+        # Ignore malformed candidates and continue inspecting the original text.
+        printable_ratio = sum(1 for c in decoded_str if c.isprintable() or c.isspace()) / max(1, len(decoded_str))
+        if printable_ratio >= 0.85 and len(decoded_str.strip()) >= 8:
+            extracted_texts.append(unicodedata.normalize("NFKC", decoded_str))
+            flags.append(f"base64_decoded_payload_at_pos_{match.start()}")
 
     return {
         "normalized_text": normalized,

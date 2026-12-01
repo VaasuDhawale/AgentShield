@@ -11,11 +11,14 @@ Implements:
 
 import hmac
 import uuid
+from collections.abc import Awaitable
 from datetime import datetime, timezone
 from typing import Annotated, Callable, Optional
+
 from fastapi import Cookie, Depends, Header, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.auth.crypto import verify_agent_secret
 from app.auth.jwt import JWTValidationError, jwt_validator
 from app.auth.rate_limiter import limit_authentication, limit_identity
@@ -26,6 +29,8 @@ from app.core.exceptions import AgentShieldError, TenantAccessViolationError
 from app.core.middleware import tenant_id_ctx, user_id_ctx
 from app.models.agent import Agent, AgentCredential
 from app.models.tenant import Membership, Role, Tenant, User
+
+AuthContext = tuple[User, Tenant, Membership]
 
 
 class AuthenticationRequiredError(AgentShieldError):
@@ -98,7 +103,7 @@ async def get_current_user_and_tenant(
             tenant_str = x_tenant_id or session.active_tenant_id
             target_tenant_id = uuid.UUID(tenant_str)
         except (ValueError, TypeError):
-            raise AuthenticationRequiredError("Invalid session credentials")
+            raise AuthenticationRequiredError("Invalid session credentials") from None
 
     # Option B: Bearer JWT
     elif authorization and authorization.startswith("Bearer "):
@@ -122,14 +127,14 @@ async def get_current_user_and_tenant(
                 try:
                     target_tenant_id = uuid.UUID(x_tenant_id)
                 except ValueError:
-                    raise AuthenticationRequiredError("Malformed X-Tenant-ID header")
+                    raise AuthenticationRequiredError("Malformed X-Tenant-ID header") from None
         except JWTValidationError:
             raise AuthenticationRequiredError("Invalid bearer credentials") from None
     else:
         raise AuthenticationRequiredError("Missing session cookie or Authorization Bearer header")
 
     # Load User from DB
-    stmt_user = select(User).where(User.id == user_id, User.is_active == True)
+    stmt_user = select(User).where(User.id == user_id, User.is_active.is_(True))
     res_user = await db.execute(stmt_user)
     current_user = res_user.scalar_one_or_none()
     if not current_user:
@@ -198,7 +203,7 @@ async def get_current_tenant(
     return auth_tuple[1]
 
 
-def require_permissions(*required_permissions: str) -> Callable:
+def require_permissions(*required_permissions: str) -> Callable[[AuthContext, AsyncSession], Awaitable[None]]:
     """Dependency factory checking that caller has all required permissions within the active tenant."""
     async def permission_dependency(
         auth_tuple: tuple[User, Tenant, Membership] = Depends(get_current_user_and_tenant),
@@ -227,7 +232,7 @@ def require_permissions(*required_permissions: str) -> Callable:
     return permission_dependency
 
 
-def require_roles(*allowed_roles: str) -> Callable:
+def require_roles(*allowed_roles: str) -> Callable[[AuthContext, AsyncSession], Awaitable[None]]:
     """Dependency factory checking that caller has at least one of the allowed roles."""
     async def role_dependency(
         auth_tuple: tuple[User, Tenant, Membership] = Depends(get_current_user_and_tenant),
@@ -259,7 +264,7 @@ async def authenticate_agent(
     x_agent_key: Optional[str] = Header(default=None, alias="X-Agent-Key"),
     db: AsyncSession = Depends(get_db),
     x_tenant_id: Annotated[Optional[uuid.UUID], Header(alias="X-Tenant-ID")] = None,
-    request: Request = None,
+    request: Request = None,  # type: ignore[assignment]  # Injected by FastAPI.
 ) -> tuple[Agent, AgentCredential]:
     """Authenticates autonomous AI agent requests via scoped service key (`ash_live_...`)."""
     if request is not None:
@@ -292,7 +297,7 @@ async def authenticate_agent(
         select(AgentCredential)
         .where(
             AgentCredential.prefix == prefix,
-            AgentCredential.is_revoked == False,
+            AgentCredential.is_revoked.is_(False),
         )
     )
     if x_tenant_id is not None:
@@ -347,7 +352,7 @@ async def authenticate_agent(
     return agent, credential
 
 
-def require_agent_scope(required_scope: str) -> Callable:
+def require_agent_scope(required_scope: str) -> Callable[[tuple[Agent, AgentCredential]], Awaitable[None]]:
     """Verifies that the authenticated agent credential possesses the required capability scope."""
     async def scope_dependency(
         agent_tuple: tuple[Agent, AgentCredential] = Depends(authenticate_agent),

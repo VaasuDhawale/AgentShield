@@ -2,10 +2,21 @@
 
 import uuid
 from datetime import datetime, timezone
-from typing import List, Optional
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from typing import Any, List, Optional
+
+from sqlalchemy import (
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from app.models.base import Base, TenantMixin, TimestampMixin, UUIDMixin
 
 
@@ -30,7 +41,7 @@ class Execution(Base, UUIDMixin, TimestampMixin, TenantMixin):
     requesting_principal: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     tool_version: Mapped[str] = mapped_column(String(40), default="1.0.0", nullable=False)
     destination: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    canonical_arguments: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    canonical_arguments: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     action_digest: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     policy_version: Mapped[str] = mapped_column(String(80), default="baseline-v1", nullable=False)
     risk_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
@@ -38,8 +49,8 @@ class Execution(Base, UUIDMixin, TimestampMixin, TenantMixin):
     status: Mapped[str] = mapped_column(String(30), default="PENDING", nullable=False)  # PENDING, AUTHORIZED, PENDING_APPROVAL, RUNNING, COMPLETED, BLOCKED, FAILED
     prompt_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    execution_metadata: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
-    result_payload: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    execution_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    result_payload: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     result_dlp_status: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -85,7 +96,7 @@ class SecurityEvent(Base, UUIDMixin, TimestampMixin, TenantMixin):
     event_type: Mapped[str] = mapped_column(String(80), nullable=False)
     severity: Mapped[str] = mapped_column(String(20), nullable=False)
     description: Mapped[str] = mapped_column(String(500), nullable=False)
-    event_metadata: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    event_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
     # Relationships
     execution: Mapped[Optional["Execution"]] = relationship("Execution", back_populates="security_events")
@@ -104,8 +115,8 @@ class Approval(Base, UUIDMixin, TimestampMixin, TenantMixin):
     execution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("executions.id", ondelete="CASCADE"), nullable=False)
     agent_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     tool_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), nullable=False)
-    requested_arguments: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    modified_arguments: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    requested_arguments: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    modified_arguments: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     requesting_principal: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     tool_version: Mapped[str] = mapped_column(String(40), default="1.0.0", nullable=False)
     destination: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
@@ -113,7 +124,7 @@ class Approval(Base, UUIDMixin, TimestampMixin, TenantMixin):
     action_digest: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     nonce: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     required_approvals: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    approver_ids: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    approver_ids: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="PENDING", nullable=False)  # PENDING, PARTIALLY_APPROVED, APPROVED, REJECTED, EXPIRED, CONSUMED, CANCELLED
     risk_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     reviewer_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
@@ -146,9 +157,9 @@ class SecurityScan(Base, UUIDMixin, TimestampMixin, TenantMixin):
     detector_status: Mapped[str] = mapped_column(String(40), nullable=False)
     disposition: Mapped[str] = mapped_column(String(40), nullable=False)
     severity: Mapped[str] = mapped_column(String(20), nullable=False)
-    threat_categories: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
-    classifier_scores: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
-    evidence: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    threat_categories: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    classifier_scores: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
     model_version: Mapped[str] = mapped_column(String(120), nullable=False)
     processing_time_ms: Mapped[float] = mapped_column(Float, nullable=False)
     chunks_analyzed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

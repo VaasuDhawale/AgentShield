@@ -8,15 +8,17 @@ Includes:
 
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import DateTime, ForeignKey, Index, text
+
+from sqlalchemy import DateTime, ForeignKey
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.sql.compiler import TypeCompiler
 
 
 # SQLite compatibility for unit testing JSONB columns
-@compiles(JSONB, "sqlite")
-def _compile_jsonb_sqlite(type_, compiler, **kw):
+@compiles(JSONB, "sqlite")  # type: ignore[no-untyped-call, misc]
+def _compile_jsonb_sqlite(type_: JSONB, compiler: TypeCompiler, **kw: object) -> str:
     return "JSON"
 
 

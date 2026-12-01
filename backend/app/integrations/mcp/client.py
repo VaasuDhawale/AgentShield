@@ -1,24 +1,33 @@
 """Official MCP SDK client for vetted, structured upstream tools."""
 
+from __future__ import annotations
+
 import asyncio
 import hashlib
 import logging
 import re
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.metadata import version
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 import httpx
 from jsonschema import Draft202012Validator
 from referencing import Registry
 
 from app.core.config import settings
-from app.security.approvals.service import canonicalize_json
-from app.security.dlp.engine import run_dlp_scan
-from app.schemas.dlp import DLPScanStatus
-from app.security.injection.rules import run_deterministic_rules
-from app.security.jailbreak.detector import detect_jailbreak_and_extraction
 from app.integrations.mcp.transport import MCPTransport
 from app.observability.telemetry import observed
+from app.schemas.dlp import DLPScanStatus
+from app.security.approvals.service import canonicalize_json
+from app.security.dlp.engine import run_dlp_scan
+from app.security.injection.rules import run_deterministic_rules
+from app.security.jailbreak.detector import detect_jailbreak_and_extraction
+
+if TYPE_CHECKING:
+    from mcp import ClientSession
+    from mcp.types import Tool
 
 SDK_VERSION = "1.30.0"
 GATEWAY_PROTOCOLS = frozenset({"2025-06-18", "2025-11-25"})
@@ -62,12 +71,12 @@ def _restricted_schema(node: object, *, depth: int = 0) -> None:
             _restricted_schema(value, depth=depth + 1)
 
 
-def validate_schema_value(schema: dict, value: dict) -> None:
+def validate_schema_value(schema: dict[str, Any], value: dict[str, Any]) -> None:
     _restricted_schema(schema)
     Draft202012Validator(schema, registry=Registry()).validate(value)
 
 
-def _inspection(tenant_id, text: str, *, metadata: bool = False) -> None:
+def _inspection(tenant_id: UUID, text: str, *, metadata: bool = False) -> None:
     if run_deterministic_rules(text) or detect_jailbreak_and_extraction(text):
         raise MCPGatewayError("MCP content rejected by prompt-injection inspection")
     if metadata:
@@ -76,11 +85,11 @@ def _inspection(tenant_id, text: str, *, metadata: bool = False) -> None:
             raise MCPGatewayError("MCP tool metadata rejected by sensitive-data inspection")
 
 
-def _tool_manifest(tenant_id, tool, protocol: str) -> dict:
+def _tool_manifest(tenant_id: UUID, tool: 'Tool', protocol: str) -> dict[str, Any]:
     if not _TOOL_NAME.fullmatch(tool.name) or not isinstance(tool.outputSchema, dict):
         raise MCPGatewayError("MCP tool requires a valid name and a structured output schema")
     manifest = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
-    if getattr(tool, "execution", None) is not None and tool.execution.taskSupport == "required":
+    if tool.execution is not None and tool.execution.taskSupport == "required":
         raise MCPGatewayError("MCP task execution is unsupported")
     for schema in (tool.inputSchema, tool.outputSchema):
         if not isinstance(schema, dict) or schema.get("type") != "object":
@@ -93,7 +102,7 @@ def _tool_manifest(tenant_id, tool, protocol: str) -> dict:
 
 
 @asynccontextmanager
-async def _session(endpoint: str, token: str):
+async def _session(endpoint: str, token: str) -> AsyncIterator[tuple[ClientSession, str]]:
     supported_protocols()
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
@@ -112,15 +121,16 @@ async def _session(endpoint: str, token: str):
             async with streamable_http_client(endpoint, http_client=http_client) as (read, write, _):
                 async with ClientSession(read, write) as session:
                     handshake = await session.initialize()
-                    if handshake.protocolVersion not in GATEWAY_PROTOCOLS or handshake.capabilities.tools is None:
+                    protocol = handshake.protocolVersion
+                    if not isinstance(protocol, str) or protocol not in GATEWAY_PROTOCOLS or handshake.capabilities.tools is None:
                         raise MCPGatewayError("MCP server does not support the required tools protocol")
-                    yield session, handshake.protocolVersion
+                    yield session, protocol
 
 
-async def _catalog(session, tenant_id, protocol: str, token: str) -> dict:
+async def _catalog(session: 'ClientSession', tenant_id: UUID, protocol: str, token: str) -> dict[str, dict[str, Any]]:
     from mcp.types import PaginatedRequestParams
 
-    found = {}
+    found: dict[str, dict[str, Any]] = {}
     cursor = None
     seen = set()
     for _ in range(4):
@@ -142,7 +152,7 @@ async def _catalog(session, tenant_id, protocol: str, token: str) -> dict:
 
 
 @observed("mcp.discovery", dependency="mcp")
-async def discover(tenant_id, endpoint: str, token: str) -> dict:
+async def discover(tenant_id: UUID, endpoint: str, token: str) -> dict[str, dict[str, Any]]:
     try:
         async with _session(endpoint, token) as (session, protocol):
             return await _catalog(session, tenant_id, protocol, token)
@@ -151,7 +161,7 @@ async def discover(tenant_id, endpoint: str, token: str) -> dict:
 
 
 @observed("mcp.call", dependency="mcp")
-async def call(tenant_id, endpoint: str, token: str, reviewed: dict, arguments: dict) -> dict:
+async def call(tenant_id: UUID, endpoint: str, token: str, reviewed: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
     name = reviewed["tool"]["name"]
     try:
         async with _session(endpoint, token) as (session, protocol):
@@ -173,6 +183,8 @@ async def call(tenant_id, endpoint: str, token: str, reviewed: dict, arguments: 
                 validate_schema_value(reviewed["tool"]["outputSchema"], result.structuredContent)
         if result is None:
             raise SchemaChanged("MCP tool metadata changed and requires review")
+        if result.structuredContent is None:
+            raise MCPGatewayError("MCP tool returned no structured result")
         return result.structuredContent
     except SchemaChanged:
         raise

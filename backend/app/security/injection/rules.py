@@ -6,7 +6,7 @@ Each finding dict has keys: rule_id, category, description, severity, matched_fr
 
 import re
 from dataclasses import dataclass
-from typing import List, Optional, Pattern
+from typing import List, Optional, Pattern, TypedDict
 
 
 @dataclass(frozen=True)
@@ -179,17 +179,26 @@ RULES: List[DetectionRule] = [
 ]
 
 
+class RuleFinding(TypedDict):
+    rule_id: str
+    category: str
+    description: str
+    severity: str
+    matched_fragment: str | None
+    chunk_index: int
+
+
 def run_deterministic_rules(
     text: str,
     chunk_index: int = 0,
     source_type: Optional[str] = None,
-) -> List[dict]:
+) -> List[RuleFinding]:
     """Evaluate deterministic security rules against a normalized text chunk.
 
     Returns a list of finding dicts with keys:
         rule_id, category, description, severity, matched_fragment, chunk_index
     """
-    findings: List[dict] = []
+    findings: List[RuleFinding] = []
 
     for rule in RULES:
         for match in rule.pattern.finditer(text):

@@ -7,10 +7,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.intelligence import AlertSetting, SecurityAlert
-from app.observability.contracts import AuditEnvelope
+from app.observability.contracts import AuditEnvelope, Severity
 
 SEVERITY_ORDER = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-DEFAULT_MINIMUM_SEVERITY = "HIGH"
+DEFAULT_MINIMUM_SEVERITY: Severity = "HIGH"
 DEFAULT_GROUP_MINUTES = 15
 POLICY_VIOLATION_EVENTS = {"EXECUTION_EVALUATED_DENY", "EXECUTION_BLOCKED_ON_REVALIDATION"}
 

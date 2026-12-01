@@ -5,6 +5,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 import httpx
 from sqlalchemy import select
@@ -12,12 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.crypto import decrypt_integration_credential, encrypt_integration_credential
 from app.core.database import bind_tenant_context, get_session_factory
-from app.models.agent import Agent, AgentCapability, Integration, MCPToolReview, Tool
-from app.schemas.risk_policy import RiskSeverity
-from app.security.approvals.service import canonicalize_json, record_audit_evidence
-from app.security.policies.engine import lock_policy_tenant
 from app.integrations.mcp import client
 from app.integrations.mcp.transport import MCPEgressDenied, checked_endpoint
+from app.models.agent import Agent, AgentCapability, Integration, MCPToolReview, Tool
+from app.observability.audit import record_audit_evidence
+from app.schemas.risk_policy import RiskSeverity
+from app.security.approvals.service import canonicalize_json
+from app.security.policies.engine import lock_policy_tenant
 
 
 def _credential_context(integration: Integration) -> bytes:
@@ -40,14 +42,14 @@ def _token(integration: Integration) -> str:
                                           associated_data=_credential_context(integration))
 
 
-async def _audit(db, integration, actor, action, **evidence) -> None:
+async def _audit(db: AsyncSession, integration: Integration, actor: uuid.UUID | None, action: str, **evidence: object) -> None:
     await record_audit_evidence(
         db, tenant_id=integration.tenant_id, actor_id=str(actor), actor_type="USER" if actor else "SYSTEM",
         action=action, target_resource=f"integration:{integration.id}", payload=evidence,
     )
 
 
-async def get_integration(db, tenant_id, integration_id, *, lock=False) -> Integration:
+async def get_integration(db: AsyncSession, tenant_id: uuid.UUID, integration_id: uuid.UUID, *, lock: bool=False) -> Integration:
     if lock:
         await lock_policy_tenant(db, tenant_id)
     row = await db.scalar(select(Integration).where(
@@ -58,7 +60,7 @@ async def get_integration(db, tenant_id, integration_id, *, lock=False) -> Integ
     return row
 
 
-async def register(db, tenant_id, actor, name, endpoint, token) -> Integration:
+async def register(db: AsyncSession, tenant_id: uuid.UUID, actor: uuid.UUID, name: str, endpoint: str, token: str) -> Integration:
     checked_endpoint(endpoint)
     endpoint = str(httpx.URL(endpoint))
     await lock_policy_tenant(db, tenant_id)
@@ -74,7 +76,7 @@ async def register(db, tenant_id, actor, name, endpoint, token) -> Integration:
     return row
 
 
-async def approve(db, tenant_id, integration_id, actor) -> Integration:
+async def approve(db: AsyncSession, tenant_id: uuid.UUID, integration_id: uuid.UUID, actor: uuid.UUID) -> Integration:
     row = await get_integration(db, tenant_id, integration_id, lock=True)
     if row.status != "PENDING_APPROVAL":
         raise ValueError("MCP integration is not awaiting approval")
@@ -88,7 +90,7 @@ async def approve(db, tenant_id, integration_id, actor) -> Integration:
     return row
 
 
-async def change_credential(db, tenant_id, integration_id, actor, token: str | None) -> Integration:
+async def change_credential(db: AsyncSession, tenant_id: uuid.UUID, integration_id: uuid.UUID, actor: uuid.UUID, token: str | None) -> Integration:
     row = await get_integration(db, tenant_id, integration_id, lock=True)
     if row.status != "APPROVED":
         raise PermissionError("MCP integration is not approved")
@@ -107,7 +109,7 @@ async def change_credential(db, tenant_id, integration_id, actor, token: str | N
     return row
 
 
-async def refresh_catalog(db, tenant_id, integration_id, actor) -> Integration:
+async def refresh_catalog(db: AsyncSession, tenant_id: uuid.UUID, integration_id: uuid.UUID, actor: uuid.UUID) -> Integration:
     row = await get_integration(db, tenant_id, integration_id, lock=True)
     token = _token(row)
     endpoint, generation = row.endpoint_url, row.mcp_configuration["credential_generation"]
@@ -131,7 +133,7 @@ async def refresh_catalog(db, tenant_id, integration_id, actor) -> Integration:
     return row
 
 
-async def review_tool(db, tenant_id, integration_id, actor, name, digest, risk: RiskSeverity, read_only: bool) -> Tool:
+async def review_tool(db: AsyncSession, tenant_id: uuid.UUID, integration_id: uuid.UUID, actor: uuid.UUID, name: str, digest: str, risk: RiskSeverity, read_only: bool) -> Tool:
     integration = await get_integration(db, tenant_id, integration_id, lock=True)
     if integration.status != "APPROVED":
         raise PermissionError("MCP integration is not approved")
@@ -167,7 +169,7 @@ async def review_tool(db, tenant_id, integration_id, actor, name, digest, risk: 
     return tool
 
 
-async def set_capability(db, tenant_id, integration_id, actor, tool_id, agent_id, enabled) -> None:
+async def set_capability(db: AsyncSession, tenant_id: uuid.UUID, integration_id: uuid.UUID, actor: uuid.UUID, tool_id: uuid.UUID, agent_id: uuid.UUID, enabled: bool) -> None:
     integration = await get_integration(db, tenant_id, integration_id, lock=True)
     tool = await db.scalar(select(Tool).where(Tool.id == tool_id, Tool.tenant_id == tenant_id,
                           Tool.integration_id == integration_id))
@@ -196,7 +198,7 @@ class ManagedTool:
     endpoint: str
     capability: str
 
-    async def invoke(self, _name, arguments, destination, execution_id) -> dict:
+    async def invoke(self, _name: str, arguments: dict[str, Any], destination: str | None, execution_id: str) -> dict[str, Any]:
         try:
             return await self._invoke(arguments, destination, execution_id)
         except client.MCPGatewayError:
@@ -204,7 +206,7 @@ class ManagedTool:
         except Exception:
             raise client.MCPGatewayError("MCP executor is unavailable") from None
 
-    async def _invoke(self, arguments, destination, execution_id) -> dict:
+    async def _invoke(self, arguments: dict[str, Any], destination: str | None, execution_id: str) -> dict[str, Any]:
         if destination != self.endpoint:
             raise PermissionError("MCP execution destination changed")
         async with get_session_factory()() as db:

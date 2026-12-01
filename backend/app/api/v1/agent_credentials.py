@@ -3,11 +3,14 @@
 import datetime
 import uuid
 from typing import List
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.auth.crypto import generate_agent_key_pair
 from app.auth.dependencies import (
+    AuthContext,
     get_current_tenant,
     get_current_user_and_tenant,
     require_permissions,
@@ -18,13 +21,13 @@ from app.core.database import get_db
 from app.models.agent import Agent, AgentCredential
 from app.models.tenant import Tenant
 from app.observability.audit import record_audit_evidence
-from app.security.policies.engine import lock_policy_tenant
 from app.schemas.auth import (
     AgentCredentialCreatedResponse,
     AgentCredentialResponse,
     CreateAgentCredentialRequest,
     RotateAgentCredentialResponse,
 )
+from app.security.policies.engine import lock_policy_tenant
 
 router = APIRouter(prefix="/agents", tags=["Agent Credentials"])
 
@@ -42,7 +45,7 @@ router = APIRouter(prefix="/agents", tags=["Agent Credentials"])
 async def create_agent_credential(
     agent_id: uuid.UUID,
     payload: CreateAgentCredentialRequest,
-    auth: tuple = Depends(get_current_user_and_tenant),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> AgentCredentialCreatedResponse:
     """Generates a scoped service credential for an agent.
@@ -152,7 +155,7 @@ async def list_agent_credentials(
 async def rotate_agent_credential(
     agent_id: uuid.UUID,
     credential_id: uuid.UUID,
-    auth: tuple = Depends(get_current_user_and_tenant),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> RotateAgentCredentialResponse:
     """Rotates an existing credential: revokes the old key and returns a newly minted key."""
@@ -224,7 +227,7 @@ async def rotate_agent_credential(
 async def revoke_agent_credential(
     agent_id: uuid.UUID,
     credential_id: uuid.UUID,
-    auth: tuple = Depends(get_current_user_and_tenant),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """Revokes an agent credential, preventing any further authentication."""

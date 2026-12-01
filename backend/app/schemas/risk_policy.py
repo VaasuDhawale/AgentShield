@@ -6,7 +6,7 @@ Strictly declarative: NO eval(), exec(), or arbitrary code expressions.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator,
 
 from app.core.destinations import destination_matches, parse_destination
 from app.schemas.dlp import DataClassification
-
 
 # ---------------------------------------------------------------------------
 # Risk Enumerations & Models

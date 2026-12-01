@@ -3,12 +3,14 @@
 import asyncio
 import socket
 import ssl
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from ipaddress import ip_address, ip_network
+from typing import Never
 from urllib.parse import urljoin, urlsplit
 
 import httpcore
 import httpx
+from httpcore._backends.base import SOCKET_OPTION as SocketOption
 
 from app.core.config import EnvironmentType, settings
 from app.core.destinations import Destination, parse_destination
@@ -70,7 +72,7 @@ class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
         self.backend = httpcore.AnyIOBackend()
         self.local_loopback = local_loopback
 
-    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+    async def connect_tcp(self, host: str, port: int, timeout: float | None=None, local_address: str | None=None, socket_options: Iterable[SocketOption] | None=None) -> httpcore.AsyncNetworkStream:
         if (host, port) != self.origin[1:]:
             raise MCPEgressDenied("MCP connection origin changed")
         test_loopback = _test_loopback(host) if self.local_loopback is None else self.local_loopback
@@ -94,7 +96,7 @@ class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
                 raise
             return stream
 
-    async def connect_unix_socket(self, *args, **kwargs):
+    async def connect_unix_socket(self, *args: object, **kwargs: object) -> Never:
         raise MCPEgressDenied("MCP Unix-socket transport is disabled")
 
     async def sleep(self, seconds: float) -> None:
@@ -102,13 +104,13 @@ class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
 
 
 class _BoundedStream(httpx.AsyncByteStream):
-    def __init__(self, stream, transport: "PinnedHTTPTransport") -> None:
-        self.stream = stream
+    def __init__(self, response: httpcore.Response, transport: "PinnedHTTPTransport") -> None:
+        self.response = response
         self.transport = transport
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         try:
-            async for chunk in self.stream:
+            async for chunk in self.response.aiter_stream():
                 self.transport.remaining -= len(chunk)
                 if self.transport.remaining < 0:
                     raise MCPEgressDenied("MCP response exceeds the exchange size limit")
@@ -117,7 +119,7 @@ class _BoundedStream(httpx.AsyncByteStream):
             await self.aclose()
 
     async def aclose(self) -> None:
-        await self.stream.aclose()
+        await self.response.aclose()
 
 
 class PinnedHTTPTransport(httpx.AsyncBaseTransport):
@@ -154,7 +156,7 @@ class PinnedHTTPTransport(httpx.AsyncBaseTransport):
         except BaseException:
             await upstream.aclose()
             raise
-        return httpx.Response(upstream.status, headers=headers, stream=_BoundedStream(upstream.stream, self),
+        return httpx.Response(upstream.status, headers=headers, stream=_BoundedStream(upstream, self),
                               extensions=upstream.extensions)
 
     async def aclose(self) -> None:

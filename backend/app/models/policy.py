@@ -1,10 +1,12 @@
 """Policy and PolicyVersion models."""
 
 import uuid
-from typing import List, Optional
+from typing import Any, List, Optional
+
 from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from app.models.base import Base, TenantMixin, TimestampMixin, UUIDMixin
 
 
@@ -46,7 +48,7 @@ class PolicyVersion(Base, UUIDMixin, TimestampMixin, TenantMixin):
 
     policy_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("policies.id", ondelete="CASCADE"), nullable=False)
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    rule_definition: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    rule_definition: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     created_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 

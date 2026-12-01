@@ -26,7 +26,7 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address, ip_network
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from cryptography.exceptions import InvalidTag
 from jsonschema import Draft202012Validator
@@ -37,7 +37,6 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import service as agent_service
-from app.observability.telemetry import observed, span
 from app.auth.crypto import decrypt_integration_credential, encrypt_integration_credential
 from app.auth.roles import AgentCapabilityScope
 from app.core.config import settings
@@ -47,6 +46,8 @@ from app.integrations.mcp.registry import managed_tool
 from app.models.agent import Agent, AgentCapability, AgentCredential, Tool
 from app.models.execution import Approval, Execution
 from app.models.risk import RiskEvent
+from app.observability.audit import record_audit_evidence as _record_audit_log
+from app.observability.telemetry import observed, span
 from app.schemas.dlp import DataClassification, DLPAction, DLPScanStatus, ScanTargetType
 from app.schemas.execution import (
     ExecutionEvaluateRequest,
@@ -67,7 +68,6 @@ from app.security.approvals.service import (
     canonicalize_json,
     compute_action_digest,
     create_approval_request,
-    record_audit_evidence as _record_audit_log,
     verify_and_consume_approval_atomically,
 )
 from app.security.dlp.actions import apply_redaction
@@ -75,10 +75,13 @@ from app.security.dlp.engine import run_dlp_scan
 from app.security.dlp.policies import get_default_policy_rules
 from app.security.injection.rules import run_deterministic_rules
 from app.security.jailbreak.detector import detect_jailbreak_and_extraction
-from app.security.policies.engine import evaluate_policies, load_active_tenant_rules, lock_policy_tenant
+from app.security.policies.engine import (
+    evaluate_policies,
+    load_active_tenant_rules,
+    lock_policy_tenant,
+)
 from app.security.risk.engine import combine_decisions, evaluate_risk, map_score_to_severity
 from app.services.behavior_baselines import destination_category
-
 
 # ---------------------------------------------------------------------------
 # Safe Protected Tool Handler Registry (NO eval / exec / shell)
@@ -529,6 +532,8 @@ async def execute_authorized_action(
         raise PermissionError("Action changed after policy evaluation")
     eff_tool_ver = execution.tool_version
 
+    if execution.tool_id is None:
+        raise PermissionError("Evaluated tool is unavailable")
     expected_digest = compute_action_digest(
         tenant_id=tenant_id, agent_id=execution.agent_id,
         requesting_principal=execution.requesting_principal, tool_id=execution.tool_id,
@@ -713,7 +718,7 @@ async def execute_authorized_action(
 
     # Dispatch once, after the claim and any approval consumption are durable.
     try:
-        timeout = settings.PROTECTED_TOOL_TIMEOUT_SECONDS
+        timeout: float = settings.PROTECTED_TOOL_TIMEOUT_SECONDS
         if active_run:
             timeout = min(timeout, (agent_service.utc(active_run.expires_at) - datetime.now(timezone.utc)).total_seconds())
         if timeout <= 0:

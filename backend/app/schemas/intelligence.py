@@ -1,7 +1,7 @@
 """Public security intelligence contracts."""
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
@@ -12,7 +12,7 @@ from app.schemas.console import ConsoleMetrics, IncidentPriority, IncidentSeveri
 ReportFormat = Literal["csv", "json"]
 
 
-def _affirmative(value):
+def _affirmative(value: object) -> object:
     if value is not True:
         raise ValueError("Explicit confirmation is required")
     return value
@@ -41,7 +41,7 @@ class ModelEvaluationCreate(BaseModel):
     false_negative: int = Field(ge=0, le=1_000_000, strict=True)
 
     @model_validator(mode="after")
-    def require_samples(self):
+    def require_samples(self) -> Self:
         if not any((self.true_positive, self.false_positive, self.true_negative, self.false_negative)):
             raise ValueError("An evaluation must contain measured labeled samples")
         return self

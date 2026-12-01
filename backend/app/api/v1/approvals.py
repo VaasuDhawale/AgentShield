@@ -18,16 +18,22 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import get_current_user_and_tenant, require_permissions, verify_csrf_token
+from app.auth.dependencies import (
+    AuthContext,
+    get_current_user_and_tenant,
+    require_permissions,
+    verify_csrf_token,
+)
 from app.core.database import get_db
-from app.models.execution import Approval
 from app.models.audit import OutboxEvent
+from app.models.execution import Approval
 from app.schemas.execution import (
     ApprovalActionRequest,
     ApprovalResponse,
     ApprovalStatus,
     PaginatedApprovals,
 )
+from app.security.approvals.notifications import approval_notifications
 from app.security.approvals.service import (
     approval_review_preview,
     approve_request,
@@ -35,9 +41,9 @@ from app.security.approvals.service import (
     expire_approvals,
     reject_request,
 )
-from app.security.approvals.notifications import approval_notifications
 
 router = APIRouter(prefix="/approvals", tags=["Approvals"])
+_DEFAULT_APPROVAL_ACTION = ApprovalActionRequest()
 
 
 def _to_approval_response(a: Approval) -> ApprovalResponse:
@@ -72,8 +78,8 @@ async def list_approvals(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     status_filter: Optional[str] = Query(default=None, alias="status"),
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("approvals:read")),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("approvals:read")),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedApprovals:
     _user, tenant, _membership = auth
@@ -107,8 +113,8 @@ async def list_approvals(
 async def stream_approval_events(
     request: Request,
     last_event_id: Annotated[uuid.UUID | None, Header(alias="Last-Event-ID")] = None,
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("approvals:read")),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("approvals:read")),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     user, tenant, _ = auth
@@ -131,7 +137,7 @@ async def stream_approval_events(
 
 
 @router.get("/{approval_id}", response_model=ApprovalResponse, dependencies=[Depends(require_permissions("approvals:read"))])
-async def get_approval(approval_id: uuid.UUID, auth: tuple = Depends(get_current_user_and_tenant),
+async def get_approval(approval_id: uuid.UUID, auth: AuthContext = Depends(get_current_user_and_tenant),
                        db: AsyncSession = Depends(get_db)) -> ApprovalResponse:
     await expire_approvals(db, auth[1].id)
     row = await db.scalar(select(Approval).where(Approval.id == approval_id, Approval.tenant_id == auth[1].id))
@@ -144,9 +150,9 @@ async def get_approval(approval_id: uuid.UUID, auth: tuple = Depends(get_current
              dependencies=[Depends(verify_csrf_token)])
 async def approve(
     approval_id: uuid.UUID,
-    _request: ApprovalActionRequest = ApprovalActionRequest(),
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("approvals:action")),
+    _request: ApprovalActionRequest = _DEFAULT_APPROVAL_ACTION,
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("approvals:action")),
     db: AsyncSession = Depends(get_db),
 ) -> ApprovalResponse:
     user, tenant, _membership = auth
@@ -159,20 +165,20 @@ async def approve(
         )
         return _to_approval_response(approval)
     except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
     except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
 
 
 @router.post("/{approval_id}/reject", response_model=ApprovalResponse, summary="Reject HITL request",
              dependencies=[Depends(verify_csrf_token)])
 async def reject(
     approval_id: uuid.UUID,
-    request: ApprovalActionRequest = ApprovalActionRequest(),
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("approvals:action")),
+    request: ApprovalActionRequest = _DEFAULT_APPROVAL_ACTION,
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("approvals:action")),
     db: AsyncSession = Depends(get_db),
 ) -> ApprovalResponse:
     user, tenant, _membership = auth
@@ -186,20 +192,20 @@ async def reject(
         )
         return _to_approval_response(approval)
     except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
     except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
 
 
 @router.post("/{approval_id}/cancel", response_model=ApprovalResponse, summary="Emergency-cancel HITL request",
              dependencies=[Depends(verify_csrf_token)])
 async def cancel(
     approval_id: uuid.UUID,
-    request: ApprovalActionRequest = ApprovalActionRequest(),
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("approvals:action")),
+    request: ApprovalActionRequest = _DEFAULT_APPROVAL_ACTION,
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("approvals:action")),
     db: AsyncSession = Depends(get_db),
 ) -> ApprovalResponse:
     user, tenant, _membership = auth
@@ -213,8 +219,8 @@ async def cancel(
         )
         return _to_approval_response(approval)
     except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
     except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None

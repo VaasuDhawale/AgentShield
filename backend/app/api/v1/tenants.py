@@ -2,12 +2,13 @@
 
 import uuid
 from typing import List
+
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.observability.audit import record_audit_evidence
-from app.security.policies.engine import lock_policy_tenant
+
 from app.auth.dependencies import (
+    AuthContext,
     get_current_tenant,
     get_current_user_and_tenant,
     require_permissions,
@@ -16,12 +17,14 @@ from app.auth.dependencies import (
 from app.auth.roles import HumanRole, PermissionCode
 from app.core.database import get_db
 from app.models.tenant import Membership, Role, Tenant, User
+from app.observability.audit import record_audit_evidence
 from app.schemas.auth import (
     AddMemberRequest,
     MemberResponse,
     TenantResponse,
     UpdateMemberRoleRequest,
 )
+from app.security.policies.engine import lock_policy_tenant
 
 router = APIRouter(prefix="/tenants", tags=["Tenants & Members"])
 
@@ -99,7 +102,7 @@ async def list_tenant_members(
 )
 async def add_tenant_member(
     payload: AddMemberRequest,
-    auth: tuple = Depends(get_current_user_and_tenant),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> MemberResponse:
     """Adds a new or existing user to the active tenant with an assigned role."""
@@ -167,7 +170,7 @@ async def add_tenant_member(
 async def update_member_role(
     user_id: uuid.UUID,
     payload: UpdateMemberRoleRequest,
-    auth: tuple = Depends(get_current_user_and_tenant),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> MemberResponse:
     """Updates the role of a tenant member."""

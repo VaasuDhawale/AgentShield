@@ -1,10 +1,12 @@
 """Tenant, User, Membership, Role, and Permission models."""
 
 import uuid
-from typing import List, Optional
+from typing import Any, List, Optional
+
 from sqlalchemy import Boolean, ForeignKey, Index, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from app.models.base import Base, TenantMixin, TimestampMixin, UUIDMixin
 
 
@@ -17,7 +19,7 @@ class Tenant(Base, UUIDMixin, TimestampMixin):
     slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(30), default="ACTIVE", nullable=False, index=True)
     tier: Mapped[str] = mapped_column(String(30), default="ENTERPRISE", nullable=False)
-    settings: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    settings: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
     # Relationships
     memberships: Mapped[List["Membership"]] = relationship("Membership", back_populates="tenant", cascade="all, delete-orphan")

@@ -13,7 +13,7 @@ If no rule matches, the policy's default_action is applied.
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional
+from typing import Any, List, Optional
 
 from app.schemas.dlp import (
     DataClassification,
@@ -36,7 +36,7 @@ _CLASSIFICATION_ORDER = {
 
 def evaluate_policy(
     findings: List[DLPFinding],
-    rules: Optional[List[dict]] = None,
+    rules: Optional[List[dict[str, Any]]] = None,
     default_action: DLPAction = DLPAction.REDACT,
     target_type: ScanTargetType = ScanTargetType.USER_PROMPT,
 ) -> List[DLPFinding]:
@@ -67,7 +67,7 @@ def evaluate_policy(
 
 def _match_rule(
     finding: DLPFinding,
-    rules: List[dict],
+    rules: List[dict[str, Any]],
     target_type: ScanTargetType,
 ) -> Optional[DLPAction]:
     """Match a finding against ordered rules; return the first match's action."""
@@ -108,7 +108,7 @@ def _match_rule(
     return None
 
 
-def get_default_policy_rules() -> List[dict]:
+def get_default_policy_rules() -> List[dict[str, Any]]:
     """Return the built-in default DLP policy rules.
 
     Applied when a tenant has no custom DLP policy configured.

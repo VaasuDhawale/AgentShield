@@ -1,15 +1,21 @@
 """Browser OIDC and tenant-scoped BFF session endpoints."""
 
 import hmac
+from collections.abc import Sequence
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from sqlalchemy import func, select
+from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.crypto import generate_secure_token
-from app.auth.dependencies import get_current_session, get_current_user_and_tenant, verify_csrf_token
+from app.auth.dependencies import (
+    get_current_session,
+    get_current_user_and_tenant,
+    verify_csrf_token,
+)
 from app.auth.login_flow import FLOW_COOKIE, FLOW_TTL, LoginFlow, consume_flow, store_flow
 from app.auth.oidc import VerifiedIdentity, oidc_client
 from app.auth.pkce import generate_pkce_pair
@@ -64,7 +70,7 @@ async def initiate_login(request: Request, response: Response, redirect_uri: str
     return LoginUrlResponse(authorization_url=oidc_client.get_authorization_url(callback_uri, state, challenge), state=state)
 
 
-async def _memberships(db: AsyncSession, user: User):
+async def _memberships(db: AsyncSession, user: User) -> Sequence[Row[tuple[Membership, Tenant]]]:
     await bind_actor_context(db, str(user.id))
     return (await db.execute(
         select(Membership, Tenant).join(Tenant, Tenant.id == Membership.tenant_id)

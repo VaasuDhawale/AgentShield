@@ -13,10 +13,15 @@ import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, func
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import get_current_user_and_tenant, require_permissions, verify_csrf_token
+from app.auth.dependencies import (
+    AuthContext,
+    get_current_user_and_tenant,
+    require_permissions,
+    verify_csrf_token,
+)
 from app.core.database import get_db
 from app.models.dlp import DLPEvent
 from app.observability.audit import record_audit_evidence
@@ -24,18 +29,18 @@ from app.schemas.dlp import (
     DataClassification,
     DLPAction,
     DLPEntityType,
+    DLPEventListItem,
     DLPFinding,
     DLPRedactRequest,
     DLPRedactResponse,
     DLPScanRequest,
     DLPScanResponse,
     DLPScanStatus,
-    DLPEventListItem,
     PaginatedDLPEvents,
     ScanTargetType,
 )
-from app.security.dlp.engine import run_dlp_scan
 from app.security.dlp.actions import apply_redaction
+from app.security.dlp.engine import run_dlp_scan
 from app.security.dlp.policies import get_default_policy_rules
 
 logger = logging.getLogger(__name__)
@@ -44,7 +49,7 @@ router = APIRouter(prefix="/dlp", tags=["DLP"])
 
 
 async def _get_dlp_db(
-    auth: tuple = Depends(get_current_user_and_tenant),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> AsyncSession:
     """Bind the verified tenant to the transaction opened by the auth dependency."""
@@ -111,7 +116,7 @@ async def _persist_events(
 )
 async def dlp_scan(
     request: DLPScanRequest,
-    auth: tuple = Depends(get_current_user_and_tenant),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
     db: AsyncSession = Depends(_get_dlp_db),
 ) -> DLPScanResponse:
     user, tenant, _ = auth
@@ -142,7 +147,7 @@ async def dlp_scan(
 )
 async def dlp_redact(
     request: DLPRedactRequest,
-    auth: tuple = Depends(get_current_user_and_tenant),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
     db: AsyncSession = Depends(_get_dlp_db),
 ) -> DLPRedactResponse:
     user, tenant, _ = auth
@@ -203,8 +208,8 @@ async def list_dlp_events(
     page_size: int = Query(default=20, ge=1, le=100),
     entity_type: Optional[str] = Query(default=None),
     classification: Optional[str] = Query(default=None),
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("threats:read")),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("threats:read")),
     db: AsyncSession = Depends(_get_dlp_db),
 ) -> PaginatedDLPEvents:
     _, tenant, _ = auth

@@ -8,22 +8,46 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import get_current_user_and_tenant, require_permissions, verify_csrf_token
+from app.auth.dependencies import (
+    get_current_user_and_tenant,
+    require_permissions,
+    verify_csrf_token,
+)
 from app.auth.roles import get_permissions_for_role
 from app.core.database import bind_tenant_context, get_db
 from app.models.agent import Agent
-from app.models.intelligence import AlertSetting, BehaviorAssessment, BehaviorBaseline, ModelEvaluation, SecurityAlert
+from app.models.intelligence import (
+    AlertSetting,
+    BehaviorAssessment,
+    BehaviorBaseline,
+    ModelEvaluation,
+    SecurityAlert,
+)
 from app.models.tenant import Membership, Role, Tenant, User
 from app.observability.audit import record_audit_evidence
 from app.observability.contracts import Severity
 from app.schemas.intelligence import (
-    AlertSettings, ApproveWebhookDelivery, AssessmentView, BaselineView, IntelligenceMetrics, ModelEvaluationCreate, ModelEvaluationMetric,
-    ReportFormat, SecurityAlertPage, SecurityAlertView,
+    AlertSettings,
+    ApproveWebhookDelivery,
+    AssessmentView,
+    BaselineView,
+    IntelligenceMetrics,
+    ModelEvaluationCreate,
+    ModelEvaluationMetric,
+    ReportFormat,
+    SecurityAlertPage,
+    SecurityAlertView,
 )
 from app.security.policies.engine import lock_policy_tenant
 from app.services.alert_webhooks import approved_endpoint, deliver_alert
 from app.services.behavior_baselines import (
-    ALGORITHM_VERSION, TRAINING_DAYS, closed_hour, compare, execution_sample, summarize, utc,
+    ALGORITHM_VERSION,
+    TRAINING_DAYS,
+    closed_hour,
+    compare,
+    execution_sample,
+    summarize,
+    utc,
 )
 from app.services.intelligence_analytics import evaluation_metric, load_intelligence_metrics
 from app.services.report_exports import report_content, report_response
@@ -40,14 +64,14 @@ _behavior_read = Depends(require_permissions("audit:read", "agents:read"))
 _behavior_write = Depends(require_permissions("audit:read", "agents:read", "incidents:write"))
 
 
-async def _audit(db, auth, action, target, *, payload=None, agent_id=None, severity=None):
+async def _audit(db: AsyncSession, auth: Auth, action: str, target: str, *, payload: dict[str, object] | None=None, agent_id: UUID | None=None, severity: str | None=None) -> None:
     await record_audit_evidence(
         db, tenant_id=auth[1].id, actor_id=str(auth[0].id), actor_type="USER",
         action=action, target_resource=target, payload=payload or {}, agent_id=agent_id, severity=severity,
     )
 
 
-async def _metrics(db, auth, hours):
+async def _metrics(db: AsyncSession, auth: Auth, hours: int) -> IntelligenceMetrics:
     user, tenant, membership = auth
     role = await db.get(Role, membership.role_id) if membership.role_id else None
     permissions = get_permissions_for_role(role.name) if role and role.tenant_id in (None, tenant.id) else set()
@@ -204,15 +228,16 @@ async def update_alert_settings(payload: AlertSettings, auth: Auth, db: Db) -> A
     return payload
 
 
-async def _agent(db, tenant_id, agent_id):
+async def _agent(db: AsyncSession, tenant_id: UUID, agent_id: UUID) -> None:
     if not await db.scalar(select(Agent.id).where(Agent.tenant_id == tenant_id, Agent.id == agent_id)):
         raise HTTPException(404, "Agent not found")
 
 
-async def _baseline(db, tenant_id, agent_id):
-    return await db.scalar(select(BehaviorBaseline).where(
+async def _baseline(db: AsyncSession, tenant_id: UUID, agent_id: UUID) -> BehaviorBaseline | None:
+    initial = await db.scalars(select(BehaviorBaseline).where(
         BehaviorBaseline.tenant_id == tenant_id, BehaviorBaseline.agent_id == agent_id,
     ).order_by(BehaviorBaseline.version.desc()).limit(1))
+    return initial.first()
 
 
 @router.get("/agents/{agent_id}/baseline", dependencies=[_behavior_read])

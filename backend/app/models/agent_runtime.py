@@ -29,8 +29,8 @@ class DelegationGrant(Base, TenantMixin, TimestampMixin, UUIDMixin):
 
     parent_agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
     child_agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
-    scopes: Mapped[list] = mapped_column(JSONB, default=list)
-    capabilities: Mapped[list] = mapped_column(JSONB, default=list)
+    scopes: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    capabilities: Mapped[list[str]] = mapped_column(JSONB, default=list)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -42,8 +42,8 @@ class AgentRun(Base, TenantMixin, TimestampMixin, UUIDMixin):
     parent_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"))
     source_credential_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     claim_credential_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
-    scopes: Mapped[list] = mapped_column(JSONB, default=list)
-    capabilities: Mapped[list] = mapped_column(JSONB, default=list)
+    scopes: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    capabilities: Mapped[list[str]] = mapped_column(JSONB, default=list)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     sealed_message: Mapped[str | None] = mapped_column(Text)
 

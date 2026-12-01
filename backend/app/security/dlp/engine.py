@@ -13,9 +13,9 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from typing import Dict, List, Optional, Tuple
-from app.observability.telemetry import observed
+from typing import Any, Dict, List, Optional, Tuple
 
+from app.observability.telemetry import observed
 from app.schemas.dlp import (
     DataClassification,
     DLPAction,
@@ -184,7 +184,7 @@ def run_dlp_scan(
     text: str,
     tenant_id: uuid.UUID,
     target_type: ScanTargetType = ScanTargetType.USER_PROMPT,
-    policy_rules: Optional[List[dict]] = None,
+    policy_rules: Optional[List[dict[str, Any]]] = None,
     default_action: DLPAction = DLPAction.REDACT,
 ) -> DLPScanResponse:
     """Execute a full DLP scan pipeline and return a structured response.

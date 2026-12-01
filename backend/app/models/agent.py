@@ -2,10 +2,12 @@
 
 import uuid
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, List, Optional
+
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from app.models.base import Base, TenantMixin, TimestampMixin, UUIDMixin
 
 
@@ -47,7 +49,7 @@ class AgentCapability(Base, UUIDMixin, TimestampMixin, TenantMixin):
     agent_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     capability_type: Mapped[str] = mapped_column(String(60), nullable=False)  # FILE_SYSTEM, DATABASE, CODE_EXEC, NETWORK_CALL
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    parameters: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    parameters: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
     # Relationships
     agent: Mapped["Agent"] = relationship("Agent", back_populates="capabilities")
@@ -65,8 +67,8 @@ class Integration(Base, UUIDMixin, TimestampMixin, TenantMixin):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     integration_type: Mapped[str] = mapped_column(String(50), nullable=False)  # MCP, LLM_PROVIDER, WEBHOOK
     endpoint_url: Mapped[str] = mapped_column(String(500), nullable=False)
-    config_encrypted: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
-    mcp_configuration: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    config_encrypted: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    mcp_configuration: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="HEALTHY", nullable=False)
 
     # Relationships
@@ -85,13 +87,13 @@ class Tool(Base, UUIDMixin, TimestampMixin, TenantMixin):
     integration_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("integrations.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str] = mapped_column(String(500), default="", nullable=False)
-    input_schema: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    input_schema: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     is_destructive: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_read_only: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     requires_approval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     requires_dual_approval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     version: Mapped[str] = mapped_column(String(40), default="1.0.0", nullable=False)
-    mcp_metadata: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    mcp_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
     # Relationships
     integration: Mapped["Integration"] = relationship("Integration", back_populates="tools")
@@ -113,7 +115,7 @@ class AgentCredential(Base, UUIDMixin, TimestampMixin, TenantMixin):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     prefix: Mapped[str] = mapped_column(String(30), nullable=False)  # Public lookup identifier
     key_hash: Mapped[str] = mapped_column(String(128), nullable=False)  # SHA-256 hash of secret
-    scopes: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)  # E.g. ["tools:call", "prompts:intercept"]
+    scopes: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)  # E.g. ["tools:call", "prompts:intercept"]
     is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -133,4 +135,4 @@ class MCPToolReview(Base, UUIDMixin, TimestampMixin, TenantMixin):
     tool_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"))
     version: Mapped[str] = mapped_column(String(40), nullable=False)
     reviewer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"))
-    definition: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    definition: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)

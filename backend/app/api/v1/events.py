@@ -3,7 +3,7 @@
 import hmac
 import math
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import get_current_user_and_tenant, require_permissions
+from app.auth.dependencies import AuthContext, get_current_user_and_tenant, require_permissions
 from app.auth.session import session_store
 from app.core.config import settings
 from app.core.database import get_db
@@ -26,7 +26,7 @@ router = APIRouter(tags=["Observability"])
 metrics_router = APIRouter(include_in_schema=False)
 _read_permission = require_permissions("audit:read")
 _can_export = require_permissions("audit:export")
-Auth = Annotated[tuple, Depends(get_current_user_and_tenant)]
+Auth = Annotated[AuthContext, Depends(get_current_user_and_tenant)]
 Db = Annotated[AsyncSession, Depends(get_db)]
 _STREAM_START = UUID(int=0)
 
@@ -58,7 +58,7 @@ class EventFilters(BaseModel):
     resource_id: UUID | None = None
 
     @model_validator(mode="after")
-    def validate_window(self):
+    def validate_window(self) -> Self:
         if self.start and self.end and utc(self.start) >= utc(self.end):
             raise ValueError("The start time must precede the end time")
         return self
@@ -126,7 +126,7 @@ async def _page(db: Db, tenant_id: UUID, filters: EventFilters, *, outbox: bool 
 
 
 @router.get("/events", response_model=EventPage, dependencies=[_can_read])
-async def events(auth: Auth, db: Db, filters: Annotated[FeedFilters, Query()]):
+async def events(auth: Auth, db: Db, filters: Annotated[FeedFilters, Query()]) -> EventPage:
     return await _page(db, auth[1].id, filters, outbox=True, newest=filters.newest)
 
 
@@ -134,7 +134,7 @@ async def events(auth: Auth, db: Db, filters: Annotated[FeedFilters, Query()]):
             responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}})
 async def stream(request: Request, auth: Auth, db: Db,
                  last_event_id: Annotated[UUID | None, Header(alias="Last-Event-ID")] = None,
-                 after: UUID | None = None):
+                 after: UUID | None = None) -> StreamingResponse:
     user_id, tenant_id = auth[0].id, auth[1].id
     cursor = last_event_id or after
     initial_cursor = None
@@ -145,9 +145,11 @@ async def stream(request: Request, auth: Auth, db: Db,
         sequence, initial_cursor = head if head else (0, _STREAM_START)
     else:
         sequence = 0 if cursor == _STREAM_START else await _cursor(db, tenant_id, cursor)
+    if sequence is None:
+        raise HTTPException(503, "Audit stream sequence is unavailable")
     session_id = getattr(request.state, "stream_session_id", None)
     bearer_expiry = getattr(request.state, "stream_bearer_expiry", None)
-    if not session_id and (type(bearer_expiry) not in (int, float) or not math.isfinite(bearer_expiry)):
+    if not session_id and (not isinstance(bearer_expiry, (int, float)) or isinstance(bearer_expiry, bool) or not math.isfinite(bearer_expiry)):
         raise HTTPException(403, "Streaming requires expiring credentials")
     if not await stream_authorized(db, tenant_id, user_id, session_id, bearer_expiry or 0):
         raise HTTPException(403, "Stream credentials or permissions are no longer active")
@@ -157,7 +159,7 @@ async def stream(request: Request, auth: Auth, db: Db,
 
 
 @router.get("/audit", response_model=EventPage, dependencies=[_can_read])
-async def audit(auth: Auth, db: Db, filters: Annotated[AuditFilters, Query()]):
+async def audit(auth: Auth, db: Db, filters: Annotated[AuditFilters, Query()]) -> EventPage | Response:
     if filters.format == "ndjson":
         await _can_export(auth, db)
     page = await _page(db, auth[1].id, filters)

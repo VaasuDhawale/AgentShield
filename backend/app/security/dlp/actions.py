@@ -10,13 +10,9 @@ Actions applied to text after scanning:
 
 from __future__ import annotations
 
-import hashlib
-import re
-import uuid
-from typing import Dict, List, Optional, Tuple
+from typing import List, Tuple
 
 from app.schemas.dlp import DLPAction, DLPFinding
-
 
 # ---------------------------------------------------------------------------
 # Redaction

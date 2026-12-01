@@ -104,7 +104,7 @@ async def has_approval_permission(
                Membership.tenant_id == tenant_id, Membership.status == "ACTIVE")
     )
     if lock:
-        query = query.with_for_update(of=(User, Membership))
+        query = query.with_for_update(of=(User.id, Membership.id))
     result = await db.execute(query)
     row = result.one_or_none()
     return row is not None and (row.is_superuser or permission in get_permissions_for_role(row.name))
@@ -154,7 +154,7 @@ async def create_approval_request(
     risk_score: float,
     required_approvals: int = 1,
     ttl_seconds: int = 300,
-    argument_preview: Optional[dict] = None,
+    argument_preview: Optional[dict[str, Any]] = None,
     destination_preview: Optional[str] = None,
 ) -> Approval:
     """Create a cryptographically bound Approval record and emit an OutboxEvent."""
@@ -206,12 +206,15 @@ async def create_approval_request(
 
 def approval_review_preview(approval: Approval) -> dict[str, Any]:
     try:
-        return json.loads(decrypt_integration_credential(
+        preview = json.loads(decrypt_integration_credential(
             approval.requested_arguments["encrypted_preview"],
             associated_data=f"agentshield:approval-preview:{approval.tenant_id}:{approval.execution_id}".encode(),
         ))
+        if isinstance(preview, dict):
+            return preview
     except (KeyError, ValueError, TypeError, InvalidTag):
-        return {"preview": "Inspection preview unavailable"}
+        pass
+    return {"preview": "Inspection preview unavailable"}
 
 
 @observed("approval.approve")

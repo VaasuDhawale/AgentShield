@@ -14,8 +14,8 @@ Design principles:
 from __future__ import annotations
 
 from typing import Dict, List, Optional
-from app.core.config import settings
 
+from app.core.config import settings
 from app.schemas.dlp import DataClassification
 from app.schemas.risk_policy import (
     DetectorAvailabilityStatus,

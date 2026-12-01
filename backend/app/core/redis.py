@@ -8,6 +8,7 @@ Provides:
 """
 
 from typing import Any, Optional
+
 from app.core.config import settings
 from app.core.logging import logger
 
@@ -22,7 +23,7 @@ async def get_redis_client() -> Optional[Any]:
     if _redis_client is None:
         try:
             import redis.asyncio as aioredis
-            _redis_client = aioredis.from_url(
+            _redis_client = aioredis.from_url(  # type: ignore[no-untyped-call]
                 settings.redis_url,
                 max_connections=settings.REDIS_POOL_MAX_CONNECTIONS,
                 decode_responses=True,

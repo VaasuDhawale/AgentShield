@@ -1,14 +1,6 @@
 """Database models package export for AgentShield."""
 
-from app.models.base import Base, TenantMixin, TimestampMixin, UUIDMixin
-from app.models.tenant import (
-    Membership,
-    Permission,
-    Role,
-    RolePermission,
-    Tenant,
-    User,
-)
+from app.models import intelligence as intelligence
 from app.models.agent import (
     Agent,
     AgentCapability,
@@ -16,9 +8,17 @@ from app.models.agent import (
     Integration,
     Tool,
 )
-from app.models.policy import (
-    Policy,
-    PolicyVersion,
+from app.models.agent_runtime import AgentRun, AgentUsage, DelegationGrant, LLMProfile
+from app.models.audit import (
+    AuditLog,
+    Incident,
+    Notification,
+    OutboxEvent,
+)
+from app.models.base import Base, TenantMixin, TimestampMixin, UUIDMixin
+from app.models.dlp import (
+    DLPEvent,
+    DLPPolicy,
 )
 from app.models.execution import (
     Approval,
@@ -27,18 +27,20 @@ from app.models.execution import (
     SecurityScan,
     Threat,
 )
-from app.models.audit import (
-    AuditLog,
-    Incident,
-    Notification,
-    OutboxEvent,
-)
-from app.models.dlp import (
-    DLPEvent,
-    DLPPolicy,
+from app.models.policy import (
+    Policy,
+    PolicyVersion,
 )
 from app.models.risk import (
     RiskEvent,
+)
+from app.models.tenant import (
+    Membership,
+    Permission,
+    Role,
+    RolePermission,
+    Tenant,
+    User,
 )
 
 __all__ = [
@@ -71,6 +73,8 @@ __all__ = [
     "DLPEvent",
     "DLPPolicy",
     "RiskEvent",
+    "AgentRun",
+    "AgentUsage",
+    "DelegationGrant",
+    "LLMProfile",
 ]
-from app.models.agent_runtime import AgentRun, AgentUsage, DelegationGrant, LLMProfile
-from app.models import intelligence

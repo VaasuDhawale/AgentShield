@@ -32,6 +32,7 @@ from app.schemas.risk_policy import (
     DeclarativePolicyDefinition,
     DeclarativePolicyRule,
     EnforcementDecision,
+    PolicyCondition,
     PolicyEffect,
     PolicyEvaluationContext,
     PolicyEvaluationResult,
@@ -62,7 +63,7 @@ def get_platform_mandatory_rules() -> List[DeclarativePolicyRule]:
             effect=PolicyEffect.MANDATORY_DENY,
             priority=1,
             reason="Platform emergency lockdown is active; all agent executions are denied.",
-            conditions={"emergency_lockdown": True},
+            conditions=PolicyCondition(emergency_lockdown=True),
         ),
         DeclarativePolicyRule(
             rule_id="PLAT-MAND-SECRET-002",
@@ -71,7 +72,7 @@ def get_platform_mandatory_rules() -> List[DeclarativePolicyRule]:
             effect=PolicyEffect.MANDATORY_DENY,
             priority=2,
             reason="Mandatory deny: SECRET classification data cannot be transmitted.",
-            conditions={"blocked_classifications": [DataClassification.SECRET]},
+            conditions=PolicyCondition(blocked_classifications=[DataClassification.SECRET]),
         ),
         DeclarativePolicyRule(
             rule_id="PLAT-MAND-SSRF-003",
@@ -80,7 +81,7 @@ def get_platform_mandatory_rules() -> List[DeclarativePolicyRule]:
             effect=PolicyEffect.MANDATORY_DENY,
             priority=3,
             reason="Mandatory deny: cloud metadata and loopback destinations are prohibited.",
-            conditions={"blocked_destinations": ["169.254.169.254", "metadata.google.internal", "127.0.0.1", "localhost", "::1"]},
+            conditions=PolicyCondition(blocked_destinations=["169.254.169.254", "metadata.google.internal", "127.0.0.1", "localhost", "::1"]),
         ),
     ]
 
@@ -452,9 +453,9 @@ async def lock_policy_tenant(db: AsyncSession, tenant_id: uuid.UUID) -> None:
             update(Tenant).where(Tenant.id == tenant_id)
             .values(updated_at=Tenant.updated_at).returning(Tenant.id)
         )
+        result = await db.execute(statement)
     else:
-        statement = select(Tenant.id).where(Tenant.id == tenant_id).with_for_update()
-    result = await db.execute(statement)
+        result = await db.execute(select(Tenant.id).where(Tenant.id == tenant_id).with_for_update())
     if result.scalar_one_or_none() is None:
         raise LookupError("Tenant not found")
 

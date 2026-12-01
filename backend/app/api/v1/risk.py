@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import get_current_user_and_tenant, require_permissions
+from app.auth.dependencies import AuthContext, get_current_user_and_tenant, require_permissions
 from app.core.database import get_db
 from app.models.risk import RiskEvent
 from app.schemas.risk_policy import (
@@ -22,6 +22,7 @@ from app.schemas.risk_policy import (
     PaginatedRiskEvents,
     RiskEventListItem,
     RiskSeverity,
+    SignalContribution,
 )
 
 router = APIRouter(prefix="/risk", tags=["Risk"])
@@ -41,8 +42,8 @@ async def list_risk_events(
     minimum_score: float | None = Query(default=None, ge=0, le=100),
     start: datetime | None = None,
     sort: str = Query(default="time", pattern=r"^(time|risk)$"),
-    auth: tuple = Depends(get_current_user_and_tenant),
-    _perm=Depends(require_permissions("threats:read")),
+    auth: AuthContext = Depends(get_current_user_and_tenant),
+    _perm: None = Depends(require_permissions("threats:read")),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedRiskEvents:
     _user, tenant, _membership = auth
@@ -97,14 +98,14 @@ def _risk_item(ev: RiskEvent) -> RiskEventListItem:
             reasons=ev.reasons or [],
             policy_version=ev.policy_version,
             created_at=ev.created_at,
-            signal_contributions=ev.signal_contributions or [],
+            signal_contributions=[SignalContribution.model_validate(value) for value in (ev.signal_contributions or [])],
             detector_availability=ev.detector_availability or {},
             matched_rules=ev.matched_rules or [],
     )
 
 
 @router.get("/events/{risk_id}", dependencies=[Depends(require_permissions("threats:read"))])
-async def risk_detail(risk_id: UUID, auth: tuple = Depends(get_current_user_and_tenant),
+async def risk_detail(risk_id: UUID, auth: AuthContext = Depends(get_current_user_and_tenant),
                       db: AsyncSession = Depends(get_db)) -> RiskEventListItem:
     row = await db.scalar(select(RiskEvent).where(RiskEvent.tenant_id == auth[1].id, RiskEvent.id == risk_id))
     if row is None:

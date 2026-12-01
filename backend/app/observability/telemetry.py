@@ -1,12 +1,24 @@
 """Bounded metrics and optional OpenTelemetry export of sanitized spans."""
 
+from __future__ import annotations
+
 import inspect
 import time
 from collections import defaultdict
-from contextlib import contextmanager, nullcontext
+from collections.abc import Awaitable, Callable, Generator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import wraps
 from threading import Lock
+from typing import TYPE_CHECKING, ParamSpec, TypeVar, cast
+
+if TYPE_CHECKING:
+    from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+    from opentelemetry.trace import Span, Tracer
+
+_Parameters = ParamSpec("_Parameters")
+_Result = TypeVar("_Result")
+_Labels = tuple[tuple[str, str], ...]
 
 trace_id_ctx: ContextVar[str | None] = ContextVar("audit_trace_id", default=None)
 
@@ -18,19 +30,19 @@ _DEPS = frozenset({"database", "redis", "mcp", "model", "telemetry", "audit"})
 _SEVERITIES = frozenset({"INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"})
 _STAGES = frozenset({"authorization", "execution", "inspection"})
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"})
-_tracer = None
+_tracer: Tracer | None = None
 
 
-def _bounds(name: str) -> tuple:
+def _bounds(name: str) -> tuple[float, ...]:
     return _APPROVAL_BUCKETS if name == "approval_latency_seconds" else _BUCKETS
 
 
 class Metrics:
     def __init__(self) -> None:
         self._lock = Lock()
-        self._counters = defaultdict(int)
-        self._gauges = {}
-        self._histograms = {}
+        self._counters: defaultdict[tuple[str, _Labels], int] = defaultdict(int)
+        self._gauges: dict[tuple[str, _Labels], int] = {}
+        self._histograms: dict[str, tuple[list[int], int, float]] = {}
 
     def request(self, method: str, status: int) -> None:
         self._add("requests_total", (("method", method if method in _METHODS else "other"),
@@ -79,7 +91,7 @@ class Metrics:
             for name, (buckets, count, total) in sorted(self._histograms.items()):
                 base = f"agentshield_{name}"
                 lines.append(f"# TYPE {base} histogram")
-                lines.extend(f'{base}_bucket{{le="{bound}"}} {value}' for bound, value in zip(_bounds(name), buckets))
+                lines.extend(f'{base}_bucket{{le="{bound}"}} {value}' for bound, value in zip(_bounds(name), buckets, strict=True))
                 lines.extend((f'{base}_bucket{{le="+Inf"}} {count}', f"{base}_sum {total}", f"{base}_count {count}"))
         return "\n".join(lines) + "\n"
 
@@ -87,7 +99,7 @@ class Metrics:
 metrics = Metrics()
 
 
-def start_exporter(endpoint: str | None):
+def start_exporter(endpoint: str | None) -> TracerProvider | None:
     global _tracer
     if not endpoint:
         return None
@@ -100,7 +112,7 @@ def start_exporter(endpoint: str | None):
         metrics.dependency("telemetry", False)
         return None
     class MeasuredExporter(OTLPSpanExporter):
-        def export(self, spans):
+        def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
             try:
                 result = super().export(spans)
             except Exception:
@@ -115,27 +127,29 @@ def start_exporter(endpoint: str | None):
     return provider
 
 
-def stop_exporter(provider) -> None:
+def stop_exporter(provider: TracerProvider | None) -> None:
     global _tracer
     if provider is not None:
         _tracer = None
         provider.shutdown()
 
 
-def database_span():
+def database_span() -> Span | None:
     return _tracer.start_span("db.statement") if _tracer else None
 
 
 @contextmanager
-def span(name: str, histogram: str | None = None, *, root: bool = False, dependency: str | None = None):
+def span(name: str, histogram: str | None = None, *, root: bool = False,
+         dependency: str | None = None) -> Generator[Span | None, None, None]:
     start = time.perf_counter()
-    context = nullcontext()
+    context: AbstractContextManager[Span | None] = nullcontext()
     if _tracer is not None:
-        kwargs = {"record_exception": False, "set_status_on_exception": False}
-        if root:
-            from opentelemetry.context import Context
-            kwargs["context"] = Context()
-        context = _tracer.start_as_current_span(name, **kwargs)
+        from opentelemetry.context import Context
+
+        context = _tracer.start_as_current_span(
+            name, context=Context() if root else None,
+            record_exception=False, set_status_on_exception=False,
+        )
     with context as current:
         try:
             yield current
@@ -153,17 +167,21 @@ def span(name: str, histogram: str | None = None, *, root: bool = False, depende
                 metrics.observe(histogram, time.perf_counter() - start)
 
 
-def observed(name: str, histogram: str | None = None, *, dependency: str | None = None):
-    def decorate(fn):
+def observed(name: str, histogram: str | None = None, *, dependency: str | None = None) -> (
+    Callable[[Callable[_Parameters, _Result]], Callable[_Parameters, _Result]]
+):
+    def decorate(fn: Callable[_Parameters, _Result]) -> Callable[_Parameters, _Result]:
         if inspect.iscoroutinefunction(fn):
+            async_fn = cast(Callable[_Parameters, Awaitable[object]], fn)
+
             @wraps(fn)
-            async def asynchronous(*args, **kwargs):
+            async def asynchronous(*args: _Parameters.args, **kwargs: _Parameters.kwargs) -> object:
                 with span(name, histogram, dependency=dependency):
-                    return await fn(*args, **kwargs)
-            return asynchronous
+                    return await async_fn(*args, **kwargs)
+            return cast(Callable[_Parameters, _Result], asynchronous)
 
         @wraps(fn)
-        def synchronous(*args, **kwargs):
+        def synchronous(*args: _Parameters.args, **kwargs: _Parameters.kwargs) -> _Result:
             with span(name, histogram, dependency=dependency):
                 return fn(*args, **kwargs)
         return synchronous
