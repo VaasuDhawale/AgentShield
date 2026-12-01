@@ -61,7 +61,7 @@ services:
     <<: *application
     profiles: *core-profiles
     user: redis
-    image: redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    image: redis:8.4.8-alpine3.22@sha256:ff72f74e4f471df79ed920aa8bbc35efe72ff8a1f8acdc50aad5dbb9b14a4034
     mem_limit: 256m
     entrypoint: ["/bin/sh", "-ec"]
     command:
