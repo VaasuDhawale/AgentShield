@@ -34,7 +34,7 @@ services:
 
   prometheus:
     <<: *observability-limits
-    image: prom/prometheus:v3.5.5@sha256:332c2f43e7e389d74d3893b55bb02fbbd684208e681eeb604641d5d769c0fe2a
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
     user: "65534:65534"
     profiles: [observability]
     volumes:
