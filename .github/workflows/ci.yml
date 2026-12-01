@@ -283,7 +283,14 @@ jobs:
               --cache-dir /cache image --input "/release/$IMAGE_NAME.tar" "$@"
           }
           scan --format cyclonedx --scanners vuln > "release/$IMAGE_NAME.cdx.json"
-          scan --format json --scanners vuln --severity HIGH,CRITICAL --exit-code 1 > "release/$IMAGE_NAME.vulnerabilities.json"
+          report="release/$IMAGE_NAME.vulnerabilities.json"
+          scan_status=0
+          scan --format json --scanners vuln --severity HIGH,CRITICAL --exit-code 1 > "$report" || scan_status=$?
+          if [ "$scan_status" -ne 0 ] && [ -s "$report" ]; then
+            jq -r '.Results[] | .Target as $target | .Vulnerabilities[]? |
+              [$target, .VulnerabilityID, .PkgName, .InstalledVersion, (.FixedVersion // "")] | @tsv' "$report"
+          fi
+          exit "$scan_status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
