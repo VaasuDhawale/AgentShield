@@ -1,5 +1,5 @@
 # Use the same glibc and Python build for the locked wheels and every runtime target.
-FROM cgr.dev/chainguard/wolfi-base@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7 AS python
+FROM cgr.dev/chainguard/wolfi-base@sha256:2784fca8e78c1f0625487a63bc01b0c86c5fe66c1f3f67ed6bbed48aa6f16200 AS python
 RUN apk add --no-cache 'python-3.12=3.12.16_git20261116-r0' libstdc++
 
 FROM python AS dependencies
